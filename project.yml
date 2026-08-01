@@ -1,0 +1,141 @@
+name: Markdraw
+options:
+  bundleIdPrefix: com.gustavoalmeida
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "18.0"
+  generateEmptyDirectories: true
+  groupSortPosition: top
+  minimumXcodeGenVersion: 2.46.0
+  xcodeVersion: "26.0"
+settings:
+  base:
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_USER_SCRIPT_SANDBOXING: true
+    GENERATE_INFOPLIST_FILE: true
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    MARKETING_VERSION: 0.1.0
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "2"
+packages:
+  SwiftMarkdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.8.0
+targets:
+  Markdraw:
+    type: application
+    platform: iOS
+    info:
+      path: Markdraw/Info.plist
+      properties:
+        CFBundleDisplayName: Markdraw
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Markdraw Note
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.gustavoalmeida.markdraw.note
+          - CFBundleTypeName: Markdraw Drawing
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.gustavoalmeida.markdraw.drawing
+        LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIFileSharingEnabled: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UTExportedTypeDeclarations:
+          - UTTypeConformsTo:
+              - public.data
+            UTTypeDescription: Markdraw Note
+            UTTypeIdentifier: com.gustavoalmeida.markdraw.note
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - markdrawnote
+              public.mime-type:
+                - application/vnd.markdraw.note
+          - UTTypeConformsTo:
+              - public.data
+            UTTypeDescription: Markdraw Drawing
+            UTTypeIdentifier: com.gustavoalmeida.markdraw.drawing
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - markdraw
+              public.mime-type:
+                - application/vnd.markdraw.drawing
+    sources:
+      - path: Markdraw
+        excludes:
+          - Resources
+    resources:
+      - path: Markdraw/Resources
+    dependencies:
+      - package: SwiftMarkdown
+        product: Markdown
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: false
+        PRODUCT_BUNDLE_IDENTIFIER: com.gustavoalmeida.markdraw
+        SUPPORTS_MACCATALYST: false
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        TARGETED_DEVICE_FAMILY: "2"
+  MarkdrawTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MarkdrawTests
+    dependencies:
+      - target: Markdraw
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: com.gustavoalmeida.markdraw.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Markdraw.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Markdraw"
+  MarkdrawUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MarkdrawUITests
+    dependencies:
+      - target: Markdraw
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: com.gustavoalmeida.markdraw.uitests
+        TEST_TARGET_NAME: Markdraw
+schemes:
+  Markdraw:
+    build:
+      targets:
+        Markdraw: all
+        MarkdrawTests:
+          - test
+        MarkdrawUITests:
+          - test
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      targets:
+        - name: MarkdrawTests
+          parallelizable: true
+        - name: MarkdrawUITests
+          parallelizable: false
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
