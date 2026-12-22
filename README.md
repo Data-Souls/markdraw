@@ -1,10 +1,24 @@
 # Markdraw
 
-Markdraw is a native iPad proof of concept for one local, autosaved note. A note has an editable title and an ordered sequence of Markdown and sketch blocks. A new installation starts with an “Untitled Note,” one empty Markdown block, and one empty sketch block.
+Markdraw is a native iPad proof of concept for local, autosaved notes kept in folders. A note has an editable title and an ordered sequence of Markdown and sketch blocks. A new installation starts with an “Untitled Note” that has one empty Markdown block and one empty sketch block.
 
 Markdown blocks can switch independently between source editing and a native GitHub-Flavored Markdown preview. Sketch blocks show read-only 4:3 thumbnails and open a full-screen PencilKit workspace for Apple Pencil drawing. Blocks can be added, moved up or down, and deleted with confirmation.
 
 The app supports iPadOS 18 and later. It does not impose an Apple Silicon runtime gate, but the physical acceptance target is an M-series iPad with a compatible Apple Pencil. The repository development baseline is Xcode 27.3 with the iPadOS 27.3 platform and the iPadOS 26.5 simulator runtime.
+
+## Library
+
+The sidebar lists every note in its folder, and folders can hold other folders. It provides:
+
+- New Note (Command-N), which adds a note next to the open one
+- New Folder (Shift-Command-N)
+- Rename, Move To, and Delete on every folder and note, by touching and holding it
+- New Note and New Folder inside a folder, from the same menu
+- Pull to refresh
+
+A note’s title and its file name follow each other. Changing the title renames the file, and renaming the file, in the sidebar or in the Files app, changes the title. When a name is already taken in the same folder, the newer item gets a number, so nothing is ever replaced.
+
+Markdraw reopens the note that was open last. Search, tags, sorting options, and drag and drop are not part of this version.
 
 ## Note page
 
@@ -20,7 +34,7 @@ The note page provides:
 
 Markdown previews support headings, paragraphs, emphasis, strong text, strikethrough, links and autolinks, inline and fenced code, ordered and unordered lists, task lists, block quotes, tables, thematic breaks, and soft and hard line breaks. Task-list checkboxes are presentation-only and are changed by editing the Markdown source. Raw HTML is displayed literally. Images are represented by accessible alt-text and source-link placeholders; Markdraw does not fetch remote images.
 
-Preview selection is interface state rather than document data, so Markdown blocks reopen in Edit mode after the app launches or a note is imported.
+Preview selection is interface state rather than document data, so Markdown blocks are in Edit mode whenever a note opens.
 
 ## Sketch workspace
 
@@ -42,22 +56,31 @@ Inside the sketch editor, importing a valid `.markdraw` file replaces the select
 
 ## Persistence, recovery, and file workflows
 
-The active note is a versioned binary property-list archive stored at:
+Every note is a file, a versioned binary property-list archive, and every folder is a real folder. There is no separate index:
 
 ```text
-Application Support/Markdraw/Current.markdrawnote
+Documents/Notes/
+  Groceries.markdrawnote
+  Work/
+    Roadmap.markdrawnote
+    Clients/
+      Kickoff.markdrawnote
 ```
 
-Every title, Markdown, block-order, and sketch change schedules an atomic autosave after a 500 ms debounce. Saves are serialized and revision-checked so an older snapshot cannot overwrite a newer one. The note is saved immediately from the Save action, Command-S, accepted note imports, sketch Save, and whenever the scene leaves the active state.
+The Files app shows the same folders under **On My iPad > Markdraw > Notes**. Changes made there appear when Markdraw becomes active again or the sidebar is refreshed. Markdraw does not coordinate file access with other apps, so avoid renaming or moving the open note in Files while editing it.
 
-If `Current.markdrawnote` is unreadable, Markdraw moves it to a timestamped `Current.recovered-…markdrawnote` backup, creates a fresh starter note, and reports the recovery filename in the interface. If no note archive exists but a valid legacy `Current.markdraw` drawing does, Markdraw places that drawing in the starter sketch block and leaves the legacy file untouched.
+Every title, Markdown, block-order, and sketch change schedules an atomic autosave after a 500 ms debounce. Saves are serialized and revision-checked so an older snapshot cannot overwrite a newer one, and they never overlap with a rename, a move, or a delete. The note is saved immediately from the Save action, Command-S, accepted note imports, sketch Save, before another note opens, and whenever the scene leaves the active state. If a note cannot be saved, it stays open with its changes and Markdraw reports the reason.
+
+Deleting asks for confirmation and then moves the file or folder to the system trash. **Recently Deleted** in the Files app can put it back where it was.
+
+Earlier versions kept a single note at `Application Support/Markdraw/Current.markdrawnote`. The first launch with a library moves that note into it. If it is unreadable, Markdraw keeps it as a timestamped `Current.recovered-…markdrawnote` backup in the same place, creates a fresh starter note, and reports the recovery filename in the interface. If there is no such note but a valid legacy `Current.markdraw` drawing exists, Markdraw places that drawing in the starter sketch block and leaves the legacy file untouched.
 
 Note archives are validated before use. The current schema version, unique block identifiers, and each sketch’s native PencilKit data must be valid. A failed note or drawing import reports an error without applying the imported content.
 
 Markdraw registers two editable file formats:
 
-- `.markdrawnote` contains the entire note, including Markdown source and native PencilKit data. Export uses a sanitized form of the note title as the filename. Import always asks whether to replace the current note or append the imported blocks. Append retains the current title and regenerates block identifiers.
-- `.markdraw` contains one native PencilKit drawing. Opening or importing one from the note page appends it as a new sketch block. Importing one inside the sketch editor replaces that selected sketch.
+- `.markdrawnote` contains the entire note, including Markdown source and native PencilKit data. Export uses a sanitized form of the note title as the filename. Opening one of the library’s own notes, such as from the Files app, opens it in place. Opening any other one adds it to the library as a new note. Import on the note page asks whether to add it as a new note, append its blocks, or replace the current note. Append retains the current title and regenerates block identifiers.
+- `.markdraw` contains one native PencilKit drawing. Opening one, or importing it on the note page, appends it to the open note as a new sketch block. With no note open, it becomes a new note. Importing one inside the sketch editor replaces that selected sketch.
 
 ## Markdown dependency
 
@@ -150,13 +173,13 @@ If the destination is missing, install the iOS 26.5 runtime and add the named si
 xcrun simctl list devices available
 ```
 
-The test suite covers note reducers, archive validation and persistence, autosave revision ordering, migration and recovery, Markdown presentation, structured diagnostics, PencilKit integration, drawing persistence, and the primary note-page UI flows. The bundle identifier is `com.gustavoalmeida.markdraw`.
+The test suite covers note reducers, archive validation and persistence, library folder and file operations, switching, renaming, moving, and deleting notes, autosave revision ordering, migration and recovery, Markdown presentation, structured diagnostics, PencilKit integration, drawing persistence, and the primary library and note-page UI flows. UI tests use a new, temporary library for every launch. The bundle identifier is `com.gustavoalmeida.markdraw`.
 
 ## Logging and test diagnostics
 
 Markdraw writes privacy-safe Apple Unified Logging events under subsystem `com.gustavoalmeida.markdraw`. The fixed categories are `lifecycle`, `note`, `persistence`, `file-transfer`, `canvas`, and `pencil`. Debug transitions, normal operations, important lifecycle or persistence outcomes, caught failures, and invariant failures use progressively stronger unified-log levels. Markdraw does not write a custom log file, send telemetry, or provide an in-app log export.
 
-Every launch has a public diagnostic run ID so one interaction can be followed across categories. The app generates an ID by default. UI tests pass a stable ID based on the test name, and a manual launch can pass `--diagnostic-run-id VALUE`. Error type, domain, and code are public diagnostic fields; localized error text remains private. Note titles, Markdown source, drawing bytes, filenames, absolute URLs, and raw note identifiers are never public log fields.
+Every launch has a public diagnostic run ID so one interaction can be followed across categories. The app generates an ID by default. UI tests pass a stable ID based on the test name, and a manual launch can pass `--diagnostic-run-id VALUE`. Error type, domain, and code are public diagnostic fields; localized error text remains private. Note titles, Markdown source, drawing bytes, file and folder names, absolute URLs, and raw note identifiers are never public log fields.
 
 With the pinned Simulator booted, stream current events or inspect recent history with:
 
@@ -192,7 +215,10 @@ Diagnostic-aware tests retain redacted structured event traces and persistence m
 
 Markdraw keeps serializable note state functional and isolates framework-owned reference types at the UI and persistence boundaries:
 
-- `MarkdrawApp` creates a `NoteSession`, presents `NotePageView`, and flushes the note when the scene leaves the active state.
+- `MarkdrawApp` creates a `NoteWorkspace`, presents `LibraryView`, saves the open note when the scene leaves the active state, and refreshes the library when it returns.
+- `NoteLibrary` is a value that maps `LibraryPath` locations to files below one root folder and performs every folder and note operation on them. `LibraryFolder` and `LibraryNote` describe what is on disk.
+- `NoteWorkspace` holds the library contents and the open note. It runs saves and library changes one at a time, so a save always goes to the file’s current location.
+- `LibrarySidebar` shows the folders and notes, and `LibraryView` pairs it with `NotePageView`.
 - `DiagnosticEvent` values pass through a pure descriptor mapping before a closure-backed `DiagnosticsSink` writes to fixed Apple `Logger` categories. Tests inject isolated sinks without reading the operating system log store.
 - `NoteDocument`, `NoteBlock`, `NoteAction`, and `reduceNote` define the value model and pure note transitions. Markdown preview selection remains transient SwiftUI state.
 - `NoteSession` coordinates reducer actions and the 500 ms autosave debounce. `NoteArchiveWriter` serializes atomic archive writes and rejects stale revisions.

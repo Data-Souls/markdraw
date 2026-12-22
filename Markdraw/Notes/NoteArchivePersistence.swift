@@ -34,21 +34,30 @@ enum NoteArchiveSaveDisposition: Equatable, Sendable {
 }
 
 actor NoteArchiveWriter {
-    let destinationURL: URL
+    private(set) var destinationURL: URL
 
     private let fileManager: FileManager
     private let diagnostics: DiagnosticsSink
     private var highestSeenRevision: UInt64?
     private var latestSavedRevision: UInt64?
 
+    /// Pass `savedRevision` when the file already holds that revision, so that saving it again leaves the file alone.
     init(
         destinationURL: URL,
+        savedRevision: UInt64? = nil,
         fileManager: FileManager = .default,
         diagnostics: DiagnosticsSink = .disabled
     ) {
         self.destinationURL = destinationURL
         self.fileManager = fileManager
         self.diagnostics = diagnostics
+        highestSeenRevision = savedRevision
+        latestSavedRevision = savedRevision
+    }
+
+    /// Sends later saves to the file's new location after it was renamed or moved.
+    func relocate(to url: URL) {
+        destinationURL = url
     }
 
     @discardableResult
@@ -110,17 +119,10 @@ actor NoteArchiveWriter {
     }
 }
 
-func noteStorageURL(fileManager: FileManager = .default) throws -> URL {
-    let applicationSupport = try fileManager.url(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask,
-        appropriateFor: nil,
-        create: true
-    )
-    let directory = applicationSupport.appendingPathComponent("Markdraw", isDirectory: true)
-    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory.appendingPathComponent("Current.markdrawnote")
-}
+/// Where the app kept its only note before it had a library.
+let legacyNoteStorageURL = URL.applicationSupportDirectory
+    .appendingPathComponent("Markdraw", isDirectory: true)
+    .appendingPathComponent("Current.markdrawnote")
 
 func validateNoteDocument(_ document: NoteDocument) throws {
     var identifiers = Set<UUID>()
@@ -338,32 +340,6 @@ func loadOrCreateNoteArchive(
     return NoteLoadResult(
         archive: archive,
         origin: migratedDrawingData == nil ? .created : .migratedLegacy
-    )
-}
-
-func loadCurrentNoteArchive(
-    fileManager: FileManager = .default,
-    now: Date = Date(),
-    noteID: UUID = UUID(),
-    markdownBlockID: UUID = UUID(),
-    sketchBlockID: UUID = UUID(),
-    recoveryID: UUID = UUID(),
-    diagnostics: DiagnosticsSink = .disabled
-) throws -> NoteLoadResult {
-    let url = try noteStorageURL(fileManager: fileManager)
-    let legacyDrawingURL = url
-        .deletingLastPathComponent()
-        .appendingPathComponent("Current.markdraw")
-    return try loadOrCreateNoteArchive(
-        at: url,
-        legacyDrawingURL: legacyDrawingURL,
-        now: now,
-        noteID: noteID,
-        markdownBlockID: markdownBlockID,
-        sketchBlockID: sketchBlockID,
-        recoveryID: recoveryID,
-        fileManager: fileManager,
-        diagnostics: diagnostics
     )
 }
 

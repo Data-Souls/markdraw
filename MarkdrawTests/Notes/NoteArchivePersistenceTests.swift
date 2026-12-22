@@ -300,6 +300,37 @@ final class NoteArchivePersistenceTests: XCTestCase {
         XCTAssertEqual(diagnostics.events.last?.publicFields["reason"], "duplicate")
     }
 
+    func testWriterLeavesTheFileAloneUntilTheNoteChanges() async throws {
+        let noteURL = directory.appendingPathComponent("Plan.markdrawnote")
+        let writer = NoteArchiveWriter(destinationURL: noteURL, savedRevision: 0)
+        let archive = NoteArchive(document: makeStarterNote())
+
+        let unchangedDisposition = try await writer.save(archive, revision: 0)
+        XCTAssertEqual(unchangedDisposition, .skippedDuplicate)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: noteURL.path))
+
+        let changedDisposition = try await writer.save(archive, revision: 1)
+        XCTAssertEqual(changedDisposition, .written)
+        XCTAssertEqual(try loadNoteArchive(from: noteURL), archive)
+    }
+
+    func testWriterFollowsAFileThatMoved() async throws {
+        let oldURL = directory.appendingPathComponent("Old.markdrawnote")
+        let newURL = directory.appendingPathComponent("New.markdrawnote")
+        let writer = NoteArchiveWriter(destinationURL: oldURL)
+        let edited = NoteArchive(
+            document: renamedStarterNote("New", at: Date(timeIntervalSince1970: 20))
+        )
+        try await writer.save(NoteArchive(document: makeStarterNote()), revision: 1)
+        try FileManager.default.moveItem(at: oldURL, to: newURL)
+
+        await writer.relocate(to: newURL)
+        try await writer.save(edited, revision: 2)
+
+        XCTAssertEqual(try loadNoteArchive(from: newURL), edited)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldURL.path))
+    }
+
     func testWriterReportsInjectedWriteFailure() async throws {
         let blockingFile = directory.appendingPathComponent("blocking-file")
         try Data([0]).write(to: blockingFile)

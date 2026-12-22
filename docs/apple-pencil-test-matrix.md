@@ -84,6 +84,19 @@ Useful gates:
 | The note-level Save action immediately persists the latest title, Markdown, block order, and sketch content | Always | ☐ | ☐ | ☐ | |
 | Relaunched and imported Markdown blocks open in Edit mode while retaining their source | Always | ☐ | ☐ | ☐ | |
 
+## Library, folders, and note files
+
+| Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
+| --- | --- | :---: | :---: | :---: | --- |
+| Updating from the single-note version opens the earlier note with its title, Markdown, block order, and sketches | Always | ☐ | ☐ | ☐ | |
+| Notes and nested folders created in the sidebar appear under On My iPad > Markdraw > Notes in the Files app | Always | ☐ | ☐ | ☐ | |
+| Switching between two notes immediately after drawing or typing keeps the latest content of both | Always | ☐ | ☐ | ☐ | |
+| Changing a title with the keyboard and with Scribble renames the note in the sidebar without dropping focus | Always | ☐ | ☐ | ☐ | |
+| Renaming or moving the open note, or a folder around it, keeps the note open and later edits in the same file | Always | ☐ | ☐ | ☐ | |
+| Notes renamed, added, or removed in Files are up to date after returning to Markdraw | Always | ☐ | ☐ | ☐ | |
+| A deleted note or folder can be recovered from Recently Deleted in Files | Always | ☐ | ☐ | ☐ | |
+| The sidebar opens and closes in portrait, in landscape, and in a narrow window without losing the open note | Always | ☐ | ☐ | ☐ | |
+
 ## Full-screen sketch transitions and drawing behavior
 
 | Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
@@ -109,6 +122,7 @@ Retain every exported artifact with the test evidence. Use a note containing at 
 | Note export creates one title-derived `.markdrawnote` containing the complete ordered note | Always | ☐ | ☐ | ☐ | |
 | Importing that `.markdrawnote` with Replace restores its title, Markdown, block order, and editable sketches | Always | ☐ | ☐ | ☐ | |
 | Importing that `.markdrawnote` with Append keeps the current title and appends every imported block in order | Always | ☐ | ☐ | ☐ | |
+| Importing that `.markdrawnote` as a new note, or opening it from another app, adds a note and leaves the current one unchanged | Always | ☐ | ☐ | ☐ | |
 | Opening a valid standalone `.markdraw` from the note page appends one editable sketch block without replacing the note | Always | ☐ | ☐ | ☐ | |
 | Importing a valid `.markdraw` inside the sketch editor replaces only that sketch and Undo restores the previous sketch in the same session | Always | ☐ | ☐ | ☐ | |
 | Sketch export shares both an editable `Markdraw.markdraw` and a transparent `Markdraw.png` with complete drawing bounds | Always | ☐ | ☐ | ☐ | |
@@ -156,6 +170,7 @@ Run these tests with the sketch editor’s **Any input** setting both disabled a
 | Scribble enters and edits Markdown source in every existing and newly added Markdown block | Scribble | ☐ | ☐ | ☐ | |
 | Scribble erase, select, insert, and join gestures modify only the focused text surface and do not activate adjacent block or sketch controls | Scribble | ☐ | ☐ | ☐ | |
 | Text entered with Scribble is included in Markdown Preview and survives autosave and relaunch | Scribble | ☐ | ☐ | ☐ | |
+| VoiceOver announces every folder and note in the sidebar by name and offers their actions | Always | ☐ | ☐ | ☐ | |
 | VoiceOver announces the note title, Markdown mode, block actions, add controls, Save, Import, Export, sketch previews, canvas, tools, input policy, undo, redo, and clear with meaningful labels | Always | ☐ | ☐ | ☐ | |
 | VoiceOver focus reaches every note and sketch control without trapping the user on the canvas | Always | ☐ | ☐ | ☐ | |
 | Extra Extra Large accessibility text does not hide or overlap required controls in portrait or landscape | Always | ☐ | ☐ | ☐ | |

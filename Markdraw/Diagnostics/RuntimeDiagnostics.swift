@@ -60,6 +60,9 @@ enum DiagnosticCode: String, CaseIterable, Sendable {
     case archiveWriteCompleted = "archive.write.completed"
     case archiveWriteSkipped = "archive.write.skipped"
     case archiveWriteFailed = "archive.write.failed"
+    case libraryLoaded = "library.loaded"
+    case libraryChanged = "library.changed"
+    case libraryActionFailed = "library.action.failed"
     case importStarted = "import.started"
     case importSecurityScope = "import.security-scope"
     case importCompleted = "import.completed"
@@ -296,6 +299,12 @@ private func diagnosticMetadata(
         return (.persistence, .notice)
     case .archiveWriteSkipped:
         return (.persistence, .debug)
+    case .libraryLoaded:
+        return (.persistence, .info)
+    case .libraryChanged:
+        return (.persistence, .notice)
+    case .libraryActionFailed:
+        return (.persistence, .error)
     case .importStarted, .importSecurityScope, .exportStarted:
         return (.fileTransfer, .info)
     case .importCompleted, .exportCompleted:
@@ -405,9 +414,11 @@ private let diagnosticIntegerKeys: Set<String> = [
     "byte_count",
     "delay_ms",
     "drawing_byte_count",
+    "folder_count",
     "grouping_level",
     "invalid_sample_count",
     "latest_seen_revision",
+    "note_count",
     "png_byte_count",
     "revision",
     "sample_count",
@@ -439,9 +450,10 @@ private let diagnosticNumberKeys: Set<String> = [
 
 private let diagnosticCategoricalValues: [String: Set<String>] = [
     "action": [
-        "add-markdown", "add-sketch", "append", "append-blocks", "append-sketch",
-        "delete-block", "move-block", "rename", "replace", "replace-note",
-        "update-markdown", "update-sketch", "validated", "validated-fallback-type",
+        "add-folder", "add-markdown", "add-note", "add-sketch", "adopt-note", "append",
+        "append-blocks", "append-sketch", "delete", "delete-block", "list", "move",
+        "move-block", "open", "rename", "replace", "replace-note", "update-markdown",
+        "update-sketch", "validated", "validated-fallback-type",
     ],
     "callback": ["disconnect", "drawing-change", "interaction-finish", "interaction-start"],
     "context": ["initial-canvas", "replacement"],
@@ -453,9 +465,9 @@ private let diagnosticCategoricalValues: [String: Set<String>] = [
     "mode": ["append", "replace"],
     "origin": [
         "application", "created", "existing", "migrated-legacy", "recovered-corrupt",
-        "starter-fallback", "tool-picker", "toolbar", "ui-test-starter",
+        "starter-fallback", "tool-picker", "toolbar",
     ],
-    "outcome": ["failed", "persistence-bypassed", "persistence-unavailable", "saved"],
+    "outcome": ["failed", "persistence-unavailable", "saved"],
     "phase": [
         "active", "background", "began", "cancelled", "changed", "ended", "inactive",
         "moved", "possible", "stationary", "unknown",
@@ -465,7 +477,7 @@ private let diagnosticCategoricalValues: [String: Set<String>] = [
         "already-detached", "autosave", "background", "bootstrap-failed", "dismantled",
         "duplicate", "group-open", "history-empty", "history-idle", "interaction-active",
         "manual", "note-import", "programmatic-application", "reentrant-publication",
-        "replaced", "rescheduled", "sketch", "stale", "ui-testing", "unknown",
+        "replaced", "rescheduled", "sketch", "stale", "unknown",
     ],
     "replacement": ["clear", "import", "internal"],
     "stage": [

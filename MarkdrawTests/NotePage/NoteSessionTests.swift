@@ -5,28 +5,6 @@ import XCTest
 
 @MainActor
 final class NoteSessionTests: XCTestCase {
-    func testUITestingUsesStarterNoteAndDisablesPersistence() async {
-        let capture = DiagnosticCapture()
-        defer { capture.attach(to: self) }
-        let dependencies = NoteSessionDependencies(
-            isUITesting: true,
-            diagnostics: capture.sink,
-            now: { Date(timeIntervalSince1970: 100) },
-            sleep: { _ in },
-            bootstrap: { _ in
-                throw TestSessionError.unexpectedBootstrap
-            }
-        )
-
-        let session = NoteSession(dependencies: dependencies)
-        let outcome = await session.saveNow(message: "Saved in UI test")
-
-        XCTAssertEqual(outcome, .persistenceBypassed)
-        XCTAssertEqual(session.document.title, "Untitled Note")
-        XCTAssertEqual(session.statusMessage, "Saved in UI test")
-        XCTAssertEqual(capture.events.map(\.code), [.noteLoaded, .persistenceDisabled])
-    }
-
     func testBootstrapFailureFallsBackAndReportsPersistenceUnavailable() {
         let capture = DiagnosticCapture()
         defer { capture.attach(to: self) }
@@ -345,7 +323,6 @@ private actor InFlightSaveGate {
 private enum TestSessionError: LocalizedError {
     case loadFailed
     case saveFailed
-    case unexpectedBootstrap
 
     var errorDescription: String? {
         switch self {
@@ -353,8 +330,6 @@ private enum TestSessionError: LocalizedError {
             "Test load failed"
         case .saveFailed:
             "Test save failed"
-        case .unexpectedBootstrap:
-            "UI testing unexpectedly bootstrapped persistence"
         }
     }
 }
@@ -366,7 +341,6 @@ private func makeDependencies(
     bootstrap: @escaping @Sendable (DiagnosticsSink) throws -> NoteSessionBootstrap
 ) -> NoteSessionDependencies {
     NoteSessionDependencies(
-        isUITesting: false,
         diagnostics: capture.sink,
         now: now,
         sleep: sleep,
@@ -394,7 +368,7 @@ private func waitForWaiterCount(_ count: Int, in sleeper: ManualTestSleeper) asy
         if await sleeper.waiterCount >= count {
             return
         }
-        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(1))
     }
     XCTFail("Expected \(count) suspended autosave task(s)")
 }
@@ -405,7 +379,7 @@ private func waitForSave(in saves: SaveCapture) async {
         if !revisions.isEmpty {
             return
         }
-        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(1))
     }
     XCTFail("Expected an archive save")
 }

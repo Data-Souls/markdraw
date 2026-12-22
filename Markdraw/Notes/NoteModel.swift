@@ -108,6 +108,7 @@ enum NoteBlock: Codable, Equatable, Identifiable, Sendable {
 }
 
 func makeStarterNote(
+    title: String = "Untitled Note",
     now: Date = Date(),
     noteID: UUID = UUID(),
     markdownBlockID: UUID = UUID(),
@@ -116,7 +117,7 @@ func makeStarterNote(
 ) -> NoteDocument {
     NoteDocument(
         id: noteID,
-        title: "Untitled Note",
+        title: title,
         createdAt: now,
         updatedAt: now,
         blocks: [

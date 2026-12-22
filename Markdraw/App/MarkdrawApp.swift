@@ -24,22 +24,22 @@ struct MarkdrawApp: App {
 
 struct MarkdrawRootView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var session: NoteSession
+    @StateObject private var workspace: NoteWorkspace
 
     let diagnostics: RuntimeDiagnostics
 
     init(diagnostics: RuntimeDiagnostics) {
         self.diagnostics = diagnostics
-        _session = StateObject(
-            wrappedValue: NoteSession(
-                isUITesting: diagnostics.configuration.isUITesting,
+        _workspace = StateObject(
+            wrappedValue: NoteWorkspace(
+                storage: diagnostics.configuration.isUITesting ? .uiTesting() : .live,
                 diagnostics: diagnostics.sink
             )
         )
     }
 
     var body: some View {
-        NotePageView(session: session, diagnostics: diagnostics)
+        LibraryView(workspace: workspace, diagnostics: diagnostics)
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 diagnostics.sink.emit(
                     DiagnosticEvent(
@@ -50,7 +50,13 @@ struct MarkdrawRootView: View {
                         ]
                     )
                 )
-                guard newPhase != .active else {
+                if newPhase == .active {
+                    Task {
+                        await workspace.refresh()
+                    }
+                    return
+                }
+                guard let session = workspace.openNote?.session else {
                     return
                 }
                 diagnostics.sink.emit(
@@ -119,8 +125,6 @@ private func backgroundSaveFields(
         case .skippedDuplicate:
             fields["disposition"] = "skipped-duplicate"
         }
-    case .persistenceBypassed:
-        fields["outcome"] = "persistence-bypassed"
     case .persistenceUnavailable:
         fields["outcome"] = "persistence-unavailable"
     case .failed:

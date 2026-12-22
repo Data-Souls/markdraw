@@ -12,7 +12,6 @@ enum NoteSaveTrigger: String, Equatable, Sendable {
 
 enum NoteSessionSaveOutcome: Equatable, Sendable {
     case saved(NoteArchiveSaveDisposition)
-    case persistenceBypassed
     case persistenceUnavailable
     case failed
 }
@@ -28,24 +27,22 @@ struct NoteSessionBootstrap: Sendable {
 }
 
 struct NoteSessionDependencies: Sendable {
-    let isUITesting: Bool
     let diagnostics: DiagnosticsSink
     let now: @Sendable () -> Date
     let sleep: @Sendable (Duration) async throws -> Void
     let bootstrap: @Sendable (DiagnosticsSink) throws -> NoteSessionBootstrap
 
     static func live(
-        isUITesting: Bool = ProcessInfo.processInfo.arguments.contains("--uitesting"),
-        diagnostics: DiagnosticsSink = .disabled
+        diagnostics: DiagnosticsSink = .disabled,
+        bootstrap: @escaping @Sendable (DiagnosticsSink) throws -> NoteSessionBootstrap
     ) -> NoteSessionDependencies {
         NoteSessionDependencies(
-            isUITesting: isUITesting,
             diagnostics: diagnostics,
             now: Date.init,
             sleep: { duration in
                 try await Task.sleep(for: duration)
             },
-            bootstrap: makeLiveNoteSessionBootstrap
+            bootstrap: bootstrap
         )
     }
 }
@@ -55,51 +52,20 @@ final class NoteSession: ObservableObject {
     @Published private(set) var document: NoteDocument
     @Published private(set) var statusMessage: String?
 
+    /// Goes up with every change to the document.
+    private(set) var revision: UInt64 = 0
+
     private let diagnostics: DiagnosticsSink
-    private let isUITesting: Bool
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
     private let saveArchive: NoteArchiveSaveOperation?
     private var autosaveTask: Task<Void, Never>?
     private var autosaveRevision: UInt64?
-    private var revision: UInt64 = 0
-
-    convenience init(
-        isUITesting: Bool = ProcessInfo.processInfo.arguments.contains("--uitesting"),
-        diagnostics: DiagnosticsSink = .disabled
-    ) {
-        self.init(
-            dependencies: .live(
-                isUITesting: isUITesting,
-                diagnostics: diagnostics
-            )
-        )
-    }
 
     init(dependencies: NoteSessionDependencies) {
         diagnostics = dependencies.diagnostics
-        isUITesting = dependencies.isUITesting
         now = dependencies.now
         sleep = dependencies.sleep
-
-        if dependencies.isUITesting {
-            document = makeStarterNote()
-            saveArchive = nil
-            statusMessage = nil
-            diagnostics.emit(
-                DiagnosticEvent(
-                    .noteLoaded,
-                    publicFields: noteFields(document, origin: "ui-test-starter")
-                )
-            )
-            diagnostics.emit(
-                DiagnosticEvent(
-                    .persistenceDisabled,
-                    publicFields: ["reason": "ui-testing"]
-                )
-            )
-            return
-        }
 
         do {
             let bootstrap = try dependencies.bootstrap(diagnostics)
@@ -203,10 +169,6 @@ final class NoteSession: ObservableObject {
     ) async -> NoteSessionSaveOutcome {
         cancelAutosave(reason: trigger.rawValue)
         guard let saveArchive else {
-            if isUITesting {
-                statusMessage = message
-                return .persistenceBypassed
-            }
             return .persistenceUnavailable
         }
 
@@ -448,30 +410,6 @@ final class NoteSession: ObservableObject {
             ]
         )
     }
-}
-
-private func makeLiveNoteSessionBootstrap(
-    diagnostics: DiagnosticsSink
-) throws -> NoteSessionBootstrap {
-    let storageURL = try noteStorageURL()
-    let legacyDrawingURL = storageURL
-        .deletingLastPathComponent()
-        .appendingPathComponent("Current.markdraw")
-    let result = try loadOrCreateNoteArchive(
-        at: storageURL,
-        legacyDrawingURL: legacyDrawingURL,
-        diagnostics: diagnostics
-    )
-    let writer = NoteArchiveWriter(
-        destinationURL: storageURL,
-        diagnostics: diagnostics
-    )
-    return NoteSessionBootstrap(
-        result: result,
-        save: { archive, revision in
-            try await writer.save(archive, revision: revision)
-        }
-    )
 }
 
 private func noteLoadStatus(_ origin: NoteLoadOrigin) -> String? {
