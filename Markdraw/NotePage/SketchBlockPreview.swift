@@ -2,11 +2,26 @@ import PencilKit
 import SwiftUI
 
 struct SketchBlockPreview: View {
-    let drawingData: Data
+    @State private var didLogDecodeFailure = false
+
+    private let drawing: PKDrawing?
+    private let decodeError: DiagnosticErrorSnapshot?
+    private let diagnostics: DiagnosticsSink
+
+    init(drawingData: Data, diagnostics: DiagnosticsSink = .disabled) {
+        self.diagnostics = diagnostics
+        do {
+            drawing = try PKDrawing(data: drawingData)
+            decodeError = nil
+        } catch {
+            drawing = nil
+            decodeError = DiagnosticErrorSnapshot(error)
+        }
+    }
 
     var body: some View {
         Group {
-            if let drawing = try? PKDrawing(data: drawingData), !drawing.bounds.isEmpty {
+            if let drawing, !drawing.bounds.isEmpty {
                 Image(uiImage: sketchPreviewImage(drawing))
                     .resizable()
                     .scaledToFit()
@@ -27,6 +42,19 @@ struct SketchBlockPreview: View {
         .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+        }
+        .onAppear {
+            guard !didLogDecodeFailure, let decodeError else {
+                return
+            }
+            didLogDecodeFailure = true
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .pencilDrawingDecodeFailed,
+                    publicFields: ["surface": "sketch-preview"],
+                    error: decodeError
+                )
+            )
         }
     }
 }

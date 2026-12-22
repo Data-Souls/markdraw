@@ -26,6 +26,10 @@ An absent event is not automatically N/A. Confirm hardware capability first usin
 - [ ] Display refresh-rate mode recorded:
 - [ ] Screen protector and case recorded:
 - [ ] Accessibility settings that can affect input recorded:
+- [ ] Diagnostic run ID recorded:
+- [ ] Unified-log capture start and end time, including time zone, recorded:
+- [ ] `--log-pencil-samples` state recorded: enabled / disabled
+- [ ] Unified-log archive or exported log location recorded:
 - [ ] Screen recording, screenshots, logs, exported files, and notes stored at:
 
 ## Capability gates
@@ -113,7 +117,7 @@ Retain every exported artifact with the test evidence. Use a note containing at 
 
 ## Pencil telemetry and gestures
 
-Use the diagnostics panel and a screen recording together. For changing values, capture the neutral state and both extremes.
+Use the diagnostics panel, a screen recording, and a Console stream filtered to subsystem `com.gustavoalmeida.markdraw` together. Match the public diagnostic run ID in the log to the test run record. For changing values, capture the neutral state and both extremes. Enable `--log-pencil-samples` only for a focused sample-level reproduction, keep coordinates private in exported logs, and return the flag to disabled after capture.
 
 | Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
 | --- | --- | :---: | :---: | :---: | --- |
@@ -186,7 +190,9 @@ Create one evidence set per iPad and Pencil combination:
 - [ ] Autosave and relaunch evidence includes the restored title, block order, Markdown, and sketch preview
 - [ ] Exported `.markdrawnote`, `.markdraw`, and PNG artifacts retained
 - [ ] Replace, Append, standalone drawing import, and full-screen sketch transition results retained
-- [ ] Console excerpt retained for every crash, assertion, or unexpected event
+- [ ] Unified-log archive or Console export retained with its capture interval and diagnostic run ID
+- [ ] Console excerpt retained for every crash, assertion, timeout fault, or unexpected event
+- [ ] Verbose Pencil sample state recorded alongside every Pencil telemetry capture
 - [ ] Failure reproduction steps include the active block and tool, orientation, Any input setting, and accessibility settings
 - [ ] Files named with `YYYYMMDD-device-pencil-case-result`
 - [ ] Every N/A result includes the precise unsupported capability or app-surface reason

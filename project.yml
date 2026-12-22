@@ -125,6 +125,8 @@ schemes:
           - test
     run:
       config: Debug
+      commandLineArguments:
+        "--log-pencil-samples": false
     test:
       config: Debug
       gatherCoverageData: true

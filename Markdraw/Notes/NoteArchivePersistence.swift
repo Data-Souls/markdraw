@@ -27,32 +27,86 @@ struct NoteLoadResult: Equatable, Sendable {
     let origin: NoteLoadOrigin
 }
 
+enum NoteArchiveSaveDisposition: Equatable, Sendable {
+    case written
+    case skippedStale(latestSeenRevision: UInt64)
+    case skippedDuplicate
+}
+
 actor NoteArchiveWriter {
     let destinationURL: URL
 
     private let fileManager: FileManager
+    private let diagnostics: DiagnosticsSink
     private var highestSeenRevision: UInt64?
     private var latestSavedRevision: UInt64?
 
-    init(destinationURL: URL, fileManager: FileManager = .default) {
+    init(
+        destinationURL: URL,
+        fileManager: FileManager = .default,
+        diagnostics: DiagnosticsSink = .disabled
+    ) {
         self.destinationURL = destinationURL
         self.fileManager = fileManager
+        self.diagnostics = diagnostics
     }
 
     @discardableResult
-    func save(_ archive: NoteArchive, revision: UInt64) throws -> Bool {
+    func save(
+        _ archive: NoteArchive,
+        revision: UInt64
+    ) throws -> NoteArchiveSaveDisposition {
         if let highestSeenRevision, revision < highestSeenRevision {
-            return false
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveWriteSkipped,
+                    publicFields: [
+                        "latest_seen_revision": String(highestSeenRevision),
+                        "reason": "stale",
+                        "revision": String(revision),
+                    ]
+                )
+            )
+            return .skippedStale(latestSeenRevision: highestSeenRevision)
         }
         highestSeenRevision = revision
 
         if revision == latestSavedRevision {
-            return false
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveWriteSkipped,
+                    publicFields: [
+                        "reason": "duplicate",
+                        "revision": String(revision),
+                    ]
+                )
+            )
+            return .skippedDuplicate
         }
 
-        try saveNoteArchive(archive, to: destinationURL, fileManager: fileManager)
+        do {
+            try saveNoteArchive(archive, to: destinationURL, fileManager: fileManager)
+        } catch {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveWriteFailed,
+                    publicFields: [
+                        "revision": String(revision),
+                        "stage": "writer",
+                    ],
+                    error: DiagnosticErrorSnapshot(error)
+                )
+            )
+            throw error
+        }
         latestSavedRevision = revision
-        return true
+        diagnostics.emit(
+            DiagnosticEvent(
+                .archiveWriteCompleted,
+                publicFields: noteArchiveFields(archive, revision: revision)
+            )
+        )
+        return .written
     }
 }
 
@@ -168,44 +222,83 @@ func loadOrCreateNoteArchive(
     markdownBlockID: UUID = UUID(),
     sketchBlockID: UUID = UUID(),
     recoveryID: UUID = UUID(),
-    fileManager: FileManager = .default
+    fileManager: FileManager = .default,
+    diagnostics: DiagnosticsSink = .disabled
 ) throws -> NoteLoadResult {
     if fileManager.fileExists(atPath: url.path) {
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveLoadFailed,
+                    publicFields: ["stage": "read"],
+                    error: DiagnosticErrorSnapshot(error)
+                )
+            )
+            throw error
+        }
 
         do {
-            return NoteLoadResult(archive: try decodeNoteArchive(data), origin: .existing)
+            let archive = try decodeNoteArchive(data)
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveLoaded,
+                    publicFields: noteArchiveFields(archive, byteCount: data.count)
+                )
+            )
+            return NoteLoadResult(archive: archive, origin: .existing)
         } catch {
-            let recoveryURL = try recoverCorruptNote(
-                at: url,
-                now: now,
-                recoveryID: recoveryID,
-                fileManager: fileManager
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .archiveValidationFailed,
+                    publicFields: ["byte_count": String(data.count)],
+                    error: DiagnosticErrorSnapshot(error)
+                )
             )
-            let archive = makeStarterNoteArchive(
-                now: now,
-                noteID: noteID,
-                markdownBlockID: markdownBlockID,
-                sketchBlockID: sketchBlockID
-            )
-            try saveNoteArchive(archive, to: url, fileManager: fileManager)
-            return NoteLoadResult(
-                archive: archive,
-                origin: .recoveredCorrupt(recoveryURL)
-            )
+            do {
+                let recoveryURL = try recoverCorruptNote(
+                    at: url,
+                    now: now,
+                    recoveryID: recoveryID,
+                    fileManager: fileManager
+                )
+                let archive = makeStarterNoteArchive(
+                    now: now,
+                    noteID: noteID,
+                    markdownBlockID: markdownBlockID,
+                    sketchBlockID: sketchBlockID
+                )
+                try saveNoteArchive(archive, to: url, fileManager: fileManager)
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .archiveRecovered,
+                        publicFields: noteArchiveFields(archive),
+                        privateHashFields: ["recovery_id": recoveryID.uuidString]
+                    )
+                )
+                return NoteLoadResult(
+                    archive: archive,
+                    origin: .recoveredCorrupt(recoveryURL)
+                )
+            } catch {
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .archiveRecoveryFailed,
+                        error: DiagnosticErrorSnapshot(error)
+                    )
+                )
+                throw error
+            }
         }
     }
 
-    let migratedDrawingData = legacyDrawingURL.flatMap { legacyURL -> Data? in
-        guard
-            fileManager.fileExists(atPath: legacyURL.path),
-            let data = try? Data(contentsOf: legacyURL),
-            (try? PKDrawing(data: data)) != nil
-        else {
-            return nil
-        }
-        return data
-    }
+    let migratedDrawingData = loadLegacyDrawingData(
+        from: legacyDrawingURL,
+        fileManager: fileManager,
+        diagnostics: diagnostics
+    )
     let archive = makeStarterNoteArchive(
         now: now,
         noteID: noteID,
@@ -213,7 +306,34 @@ func loadOrCreateNoteArchive(
         sketchBlockID: sketchBlockID,
         sketchDrawingData: migratedDrawingData ?? PKDrawing().dataRepresentation()
     )
-    try saveNoteArchive(archive, to: url, fileManager: fileManager)
+    do {
+        try saveNoteArchive(archive, to: url, fileManager: fileManager)
+    } catch {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .archiveWriteFailed,
+                publicFields: ["stage": "initial-write"],
+                error: DiagnosticErrorSnapshot(error)
+            )
+        )
+        throw error
+    }
+
+    if migratedDrawingData != nil {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .legacyDrawingMigrated,
+                publicFields: noteArchiveFields(archive)
+            )
+        )
+    } else {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .archiveCreated,
+                publicFields: noteArchiveFields(archive)
+            )
+        )
+    }
 
     return NoteLoadResult(
         archive: archive,
@@ -227,7 +347,8 @@ func loadCurrentNoteArchive(
     noteID: UUID = UUID(),
     markdownBlockID: UUID = UUID(),
     sketchBlockID: UUID = UUID(),
-    recoveryID: UUID = UUID()
+    recoveryID: UUID = UUID(),
+    diagnostics: DiagnosticsSink = .disabled
 ) throws -> NoteLoadResult {
     let url = try noteStorageURL(fileManager: fileManager)
     let legacyDrawingURL = url
@@ -241,6 +362,50 @@ func loadCurrentNoteArchive(
         markdownBlockID: markdownBlockID,
         sketchBlockID: sketchBlockID,
         recoveryID: recoveryID,
-        fileManager: fileManager
+        fileManager: fileManager,
+        diagnostics: diagnostics
     )
+}
+
+private func loadLegacyDrawingData(
+    from url: URL?,
+    fileManager: FileManager,
+    diagnostics: DiagnosticsSink
+) -> Data? {
+    guard let url, fileManager.fileExists(atPath: url.path) else {
+        return nil
+    }
+
+    do {
+        let data = try Data(contentsOf: url)
+        _ = try PKDrawing(data: data)
+        return data
+    } catch {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .legacyDrawingRejected,
+                error: DiagnosticErrorSnapshot(error)
+            )
+        )
+        return nil
+    }
+}
+
+private func noteArchiveFields(
+    _ archive: NoteArchive,
+    revision: UInt64? = nil,
+    byteCount: Int? = nil
+) -> [String: String] {
+    var fields = [
+        "block_count": String(archive.document.blocks.count),
+        "sketch_count": String(archive.document.blocks.lazy.compactMap(\.drawingData).count),
+        "version": String(archive.version),
+    ]
+    if let revision {
+        fields["revision"] = String(revision)
+    }
+    if let byteCount {
+        fields["byte_count"] = String(byteCount)
+    }
+    return fields
 }

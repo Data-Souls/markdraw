@@ -6,10 +6,12 @@ import UniformTypeIdentifiers
 struct NotePageView: View {
     @ObservedObject var session: NoteSession
 
+    let diagnostics: RuntimeDiagnostics
+
     @State private var previewBlockIDs = Set<UUID>()
     @State private var pendingDeletion: PendingBlockDeletion?
     @State private var presentedSketch: PresentedSketch?
-    @State private var pendingImportedDocument: NoteDocument?
+    @State private var pendingNoteImport: PendingNoteImport?
     @State private var showsNoteImporter = false
     @State private var showsImportChoice = false
     @State private var shareURLs: [URL] = []
@@ -74,7 +76,7 @@ struct NotePageView: View {
                     applyPendingImport(replacing: false)
                 }
                 Button("Cancel", role: .cancel) {
-                    pendingImportedDocument = nil
+                    pendingNoteImport = nil
                 }
             } message: {
                 Text("Choose whether to replace this note or append the imported blocks.")
@@ -88,6 +90,13 @@ struct NotePageView: View {
                     importDocument(from: url)
                 case let .failure(error):
                     session.report("Import failed: \(error.localizedDescription)")
+                    diagnostics.sink.emit(
+                        DiagnosticEvent(
+                            .importFailed,
+                            publicFields: ["stage": "selection"],
+                            error: DiagnosticErrorSnapshot(error)
+                        )
+                    )
                 }
             }
             .onOpenURL(perform: importDocument)
@@ -97,13 +106,14 @@ struct NotePageView: View {
             .fullScreenCover(item: $presentedSketch) { sketch in
                 SketchEditorHost(
                     initialDrawingData: sketch.drawingData,
+                    diagnostics: diagnostics,
                     onDrawingChange: { drawingData in
                         updateSketch(sketch.id, drawingData: drawingData)
                     },
                     onSave: { drawingData in
                         try session.updateSketch(id: sketch.id, drawingData: drawingData)
                         Task {
-                            await session.saveNow(message: "Sketch saved")
+                            await session.saveNow(message: "Sketch saved", trigger: .sketch)
                         }
                     },
                     onDone: {
@@ -149,6 +159,7 @@ struct NotePageView: View {
             SketchNoteBlockView(
                 id: id,
                 drawingData: drawingData,
+                diagnostics: diagnostics.sink,
                 onEdit: {
                     presentedSketch = PresentedSketch(id: id, drawingData: drawingData)
                 },
@@ -282,8 +293,22 @@ struct NotePageView: View {
 
     private func exportNote() {
         do {
-            let directory = try noteExportDirectory()
-            shareURLs = [try exportNoteArchive(session.archive, to: directory)]
+            let archive = session.archive
+            let exportURL = try performDiagnosticFileTransfer(
+                direction: .exportFile,
+                kind: "note",
+                startFields: noteTransferFields(archive, kind: "note"),
+                failureFields: ["stage": "write"],
+                diagnostics: diagnostics.sink
+            ) {
+                let directory = try noteExportDirectory()
+                let exportURL = try exportNoteArchive(archive, to: directory)
+                let byteCount = try Data(contentsOf: exportURL).count
+                var fields = noteTransferFields(archive, kind: "note")
+                fields["byte_count"] = String(byteCount)
+                return (exportURL, fields)
+            }
+            shareURLs = [exportURL]
             showsShareSheet = true
             session.report("Note export ready")
         } catch {
@@ -292,7 +317,24 @@ struct NotePageView: View {
     }
 
     private func importDocument(from url: URL) {
+        let startedAt = Date()
+        let kind = diagnosticFileKind(url)
+        diagnostics.sink.emit(
+            DiagnosticEvent(
+                .importStarted,
+                publicFields: ["kind": kind]
+            )
+        )
         let hasScopedAccess = url.startAccessingSecurityScopedResource()
+        diagnostics.sink.emit(
+            DiagnosticEvent(
+                .importSecurityScope,
+                publicFields: [
+                    "acquired": String(hasScopedAccess),
+                    "kind": kind,
+                ]
+            )
+        )
         defer {
             if hasScopedAccess {
                 url.stopAccessingSecurityScopedResource()
@@ -305,35 +347,103 @@ struct NotePageView: View {
             case "markdraw":
                 try session.appendSketch(drawingData: data)
                 session.report("Drawing appended as a sketch block")
+                diagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .importCompleted,
+                        publicFields: [
+                            "action": "append-sketch",
+                            "byte_count": String(data.count),
+                            "duration_ms": diagnosticDurationMilliseconds(since: startedAt),
+                            "kind": kind,
+                        ]
+                    )
+                )
             case "markdrawnote":
-                pendingImportedDocument = try decodeNoteArchive(data).document
+                pendingNoteImport = PendingNoteImport(
+                    document: try decodeNoteArchive(data).document,
+                    byteCount: data.count,
+                    startedAt: startedAt
+                )
                 showsImportChoice = true
+                diagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .importCompleted,
+                        publicFields: [
+                            "action": "validated",
+                            "byte_count": String(data.count),
+                            "duration_ms": diagnosticDurationMilliseconds(since: startedAt),
+                            "kind": kind,
+                        ]
+                    )
+                )
             default:
-                pendingImportedDocument = try decodeNoteArchive(data).document
+                pendingNoteImport = PendingNoteImport(
+                    document: try decodeNoteArchive(data).document,
+                    byteCount: data.count,
+                    startedAt: startedAt
+                )
                 showsImportChoice = true
+                diagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .importCompleted,
+                        publicFields: [
+                            "action": "validated-fallback-type",
+                            "byte_count": String(data.count),
+                            "duration_ms": diagnosticDurationMilliseconds(since: startedAt),
+                            "kind": kind,
+                        ]
+                    )
+                )
             }
         } catch {
             session.report("Import failed: \(error.localizedDescription)")
+            diagnostics.sink.emit(
+                DiagnosticEvent(
+                    .importFailed,
+                    publicFields: [
+                        "duration_ms": diagnosticDurationMilliseconds(since: startedAt),
+                        "kind": kind,
+                        "stage": "read-or-validate",
+                    ],
+                    error: DiagnosticErrorSnapshot(error)
+                )
+            )
         }
     }
 
     private func applyPendingImport(replacing: Bool) {
-        guard let pendingImportedDocument else {
+        guard let pendingNoteImport else {
             return
         }
 
         if replacing {
             previewBlockIDs.removeAll()
-            session.replace(with: pendingImportedDocument)
+            session.replace(with: pendingNoteImport.document)
             session.report("Imported note replaced the current note")
         } else {
-            session.append(pendingImportedDocument)
+            session.append(pendingNoteImport.document)
             session.report("Imported blocks appended")
         }
 
-        self.pendingImportedDocument = nil
+        diagnostics.sink.emit(
+            DiagnosticEvent(
+                .importCompleted,
+                publicFields: [
+                    "action": replacing ? "replace-note" : "append-blocks",
+                    "block_count": String(pendingNoteImport.document.blocks.count),
+                    "byte_count": String(pendingNoteImport.byteCount),
+                    "duration_ms": diagnosticDurationMilliseconds(since: pendingNoteImport.startedAt),
+                    "kind": "note",
+                ]
+            )
+        )
+
+        self.pendingNoteImport = nil
         Task {
-            await session.saveNow(message: replacing ? "Imported note saved" : "Appended blocks saved")
+            await session.saveNow(
+                message: replacing ? "Imported note saved" : "Appended blocks saved",
+                trigger: .noteImport
+            )
         }
     }
 }
@@ -403,6 +513,7 @@ private struct MarkdownNoteBlockView: View {
 private struct SketchNoteBlockView: View {
     let id: UUID
     let drawingData: Data
+    let diagnostics: DiagnosticsSink
     let onEdit: () -> Void
     let controls: BlockControls
 
@@ -416,7 +527,7 @@ private struct SketchNoteBlockView: View {
             }
 
             Button(action: onEdit) {
-                SketchBlockPreview(drawingData: drawingData)
+                SketchBlockPreview(drawingData: drawingData, diagnostics: diagnostics)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("note.sketch.\(id.uuidString).preview")
@@ -476,6 +587,12 @@ private struct PresentedSketch: Identifiable {
     let drawingData: Data
 }
 
+private struct PendingNoteImport {
+    let document: NoteDocument
+    let byteCount: Int
+    let startedAt: Date
+}
+
 private extension View {
     func noteBlockCard() -> some View {
         padding(16)
@@ -500,4 +617,30 @@ private func noteExportDirectory(fileManager: FileManager = .default) throws -> 
     return cachesDirectory
         .appendingPathComponent("Markdraw", isDirectory: true)
         .appendingPathComponent("NoteExports", isDirectory: true)
+}
+
+private func diagnosticFileKind(_ url: URL) -> String {
+    switch url.pathExtension.lowercased() {
+    case "markdraw":
+        "drawing"
+    case "markdrawnote":
+        "note"
+    default:
+        "unknown"
+    }
+}
+
+private func diagnosticDurationMilliseconds(since start: Date) -> String {
+    String(Int((Date().timeIntervalSince(start) * 1_000).rounded()))
+}
+
+private func noteTransferFields(
+    _ archive: NoteArchive,
+    kind: String
+) -> [String: String] {
+    [
+        "block_count": String(archive.document.blocks.count),
+        "kind": kind,
+        "sketch_count": String(archive.document.blocks.lazy.compactMap(\.drawingData).count),
+    ]
 }

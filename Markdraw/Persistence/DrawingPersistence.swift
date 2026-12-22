@@ -53,14 +53,14 @@ func renderDrawingImage(
     scale: CGFloat = 2,
     maximumPixelDimension: CGFloat = 8_192
 ) -> UIImage {
-    let contentBounds = drawing.bounds.isEmpty ? fallbackBounds : drawing.bounds
-    let exportBounds = contentBounds.insetBy(dx: -padding, dy: -padding)
-    let boundedScale = boundedDrawingScale(
-        for: exportBounds,
+    let render = drawingRenderMetrics(
+        drawing,
+        fallbackBounds: fallbackBounds,
+        padding: padding,
         requestedScale: scale,
         maximumPixelDimension: maximumPixelDimension
     )
-    return drawing.image(from: exportBounds, scale: boundedScale)
+    return drawing.image(from: render.bounds, scale: render.scale)
 }
 
 func boundedDrawingScale(
@@ -87,17 +87,80 @@ func boundedDrawingScale(
 func exportDrawing(
     _ drawing: PKDrawing,
     to directory: URL,
-    fileManager: FileManager = .default
+    fileManager: FileManager = .default,
+    diagnostics: DiagnosticsSink = .disabled,
+    now: () -> Date = Date.init
 ) throws -> DrawingExport {
-    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-    let pencilKitURL = directory.appendingPathComponent("Markdraw.markdraw")
-    let pngURL = directory.appendingPathComponent("Markdraw.png")
+    let startedAt = now()
+    let render = drawingRenderMetrics(drawing)
+    diagnostics.emit(
+        DiagnosticEvent(
+            .exportStarted,
+            publicFields: drawingExportFields(drawing, render: render)
+        )
+    )
 
-    try drawing.dataRepresentation().write(to: pencilKitURL, options: .atomic)
-    guard let png = renderDrawingImage(drawing).pngData() else {
-        throw DrawingPersistenceError.pngEncodingFailed
+    do {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pencilKitURL = directory.appendingPathComponent("Markdraw.markdraw")
+        let pngURL = directory.appendingPathComponent("Markdraw.png")
+        let drawingData = drawing.dataRepresentation()
+
+        try drawingData.write(to: pencilKitURL, options: .atomic)
+        guard let png = renderDrawingImage(drawing).pngData() else {
+            throw DrawingPersistenceError.pngEncodingFailed
+        }
+        try png.write(to: pngURL, options: .atomic)
+
+        var fields = drawingExportFields(drawing, render: render)
+        fields["drawing_byte_count"] = String(drawingData.count)
+        fields["duration_ms"] = String(Int((now().timeIntervalSince(startedAt) * 1_000).rounded()))
+        fields["png_byte_count"] = String(png.count)
+        diagnostics.emit(DiagnosticEvent(.exportCompleted, publicFields: fields))
+        return DrawingExport(pencilKit: pencilKitURL, png: pngURL)
+    } catch {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .exportFailed,
+                publicFields: [
+                    "duration_ms": String(Int((now().timeIntervalSince(startedAt) * 1_000).rounded())),
+                    "kind": "drawing",
+                ],
+                error: DiagnosticErrorSnapshot(error)
+            )
+        )
+        throw error
     }
-    try png.write(to: pngURL, options: .atomic)
+}
 
-    return DrawingExport(pencilKit: pencilKitURL, png: pngURL)
+private func drawingRenderMetrics(
+    _ drawing: PKDrawing,
+    fallbackBounds: CGRect = CGRect(x: 0, y: 0, width: 1366, height: 1024),
+    padding: CGFloat = 32,
+    requestedScale: CGFloat = 2,
+    maximumPixelDimension: CGFloat = 8_192
+) -> (bounds: CGRect, scale: CGFloat) {
+    let contentBounds = drawing.bounds.isEmpty ? fallbackBounds : drawing.bounds
+    let bounds = contentBounds.insetBy(dx: -padding, dy: -padding)
+    return (
+        bounds,
+        boundedDrawingScale(
+            for: bounds,
+            requestedScale: requestedScale,
+            maximumPixelDimension: maximumPixelDimension
+        )
+    )
+}
+
+private func drawingExportFields(
+    _ drawing: PKDrawing,
+    render: (bounds: CGRect, scale: CGFloat)
+) -> [String: String] {
+    [
+        "bounds_height": String(format: "%.2f", render.bounds.height),
+        "bounds_width": String(format: "%.2f", render.bounds.width),
+        "kind": "drawing",
+        "render_scale": String(format: "%.4f", render.scale),
+        "stroke_count": String(drawing.strokes.count),
+    ]
 }

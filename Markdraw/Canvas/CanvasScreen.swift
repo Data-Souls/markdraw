@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -5,13 +6,16 @@ import UniformTypeIdentifiers
 typealias DrawingDataHandler = (Data) throws -> Void
 
 struct CanvasScreen: View {
-    @StateObject private var controller = PencilCanvasController()
+    @StateObject private var controller: PencilCanvasController
     @State private var diagnostics = PencilDiagnosticsState()
     @State private var allowsFingerDrawing = defaultAllowsFingerDrawing()
     @State private var showsClearConfirmation = false
     @State private var statusMessage: String?
     @State private var previousStylusSample: NormalizedStylusSample?
+    @State private var interactionAccumulator = PencilInteractionAccumulator()
     @State private var showsDrawingImporter = false
+
+    private let runtimeDiagnostics: RuntimeDiagnostics
 
     let initialDrawingData: Data?
     let onSave: DrawingDataHandler
@@ -32,8 +36,12 @@ struct CanvasScreen: View {
         onInputSample: @escaping CanvasSampleHandler = { _, _, _, _, _, _, _, _, _, _ in },
         onPencilHover: @escaping PencilHoverHandler = { _, _, _, _, _, _, _ in },
         onPencilDoubleTap: @escaping PencilTapHandler = { _, _, _, _, _, _, _ in },
-        onPencilSqueeze: @escaping PencilSqueezeHandler = { _, _, _, _, _, _, _, _ in }
+        onPencilSqueeze: @escaping PencilSqueezeHandler = { _, _, _, _, _, _, _, _ in },
+        runtimeDiagnostics: RuntimeDiagnostics = .disabled
     ) {
+        _controller = StateObject(
+            wrappedValue: PencilCanvasController(diagnostics: runtimeDiagnostics.sink)
+        )
         self.initialDrawingData = initialDrawingData
         self.onSave = onSave
         self.onExport = onExport
@@ -43,6 +51,7 @@ struct CanvasScreen: View {
         self.onPencilHover = onPencilHover
         self.onPencilDoubleTap = onPencilDoubleTap
         self.onPencilSqueeze = onPencilSqueeze
+        self.runtimeDiagnostics = runtimeDiagnostics
     }
 
     var body: some View {
@@ -98,6 +107,13 @@ struct CanvasScreen: View {
                 case let .success(url):
                     importDrawing(from: url)
                 case let .failure(error):
+                    runtimeDiagnostics.sink.emit(
+                        DiagnosticEvent(
+                            .importFailed,
+                            publicFields: ["kind": "drawing"],
+                            error: DiagnosticErrorSnapshot(error)
+                        )
+                    )
                     statusMessage = "Import failed: \(error.localizedDescription)"
                 }
             }
@@ -114,7 +130,8 @@ struct CanvasScreen: View {
                 onHover: recordHover,
                 onDoubleTap: recordDoubleTap,
                 onSqueeze: recordSqueeze,
-                onDrawingChange: onDrawingChange
+                onDrawingChange: onDrawingChange,
+                runtimeDiagnostics: runtimeDiagnostics
             )
 
             if diagnostics.isHoverActive {
@@ -274,7 +291,26 @@ struct CanvasScreen: View {
     }
 
     private func importDrawing(from url: URL) {
+        let startedAt = Date()
+        runtimeDiagnostics.sink.emit(
+            DiagnosticEvent(
+                .importStarted,
+                publicFields: [
+                    "kind": "drawing",
+                    "mode": "replace"
+                ]
+            )
+        )
         let hasScopedAccess = url.startAccessingSecurityScopedResource()
+        runtimeDiagnostics.sink.emit(
+            DiagnosticEvent(
+                .importSecurityScope,
+                publicFields: [
+                    "acquired": String(hasScopedAccess),
+                    "kind": "drawing"
+                ]
+            )
+        )
         defer {
             if hasScopedAccess {
                 url.stopAccessingSecurityScopedResource()
@@ -282,9 +318,32 @@ struct CanvasScreen: View {
         }
 
         do {
-            try controller.replaceDrawing(with: Data(contentsOf: url))
+            let data = try Data(contentsOf: url)
+            try controller.replaceDrawing(with: data)
+            runtimeDiagnostics.sink.emit(
+                DiagnosticEvent(
+                    .importCompleted,
+                    publicFields: [
+                        "byte_count": String(data.count),
+                        "duration_ms": diagnosticMilliseconds(since: startedAt),
+                        "kind": "drawing",
+                        "mode": "replace"
+                    ]
+                )
+            )
             statusMessage = "Drawing imported"
         } catch {
+            runtimeDiagnostics.sink.emit(
+                DiagnosticEvent(
+                    .importFailed,
+                    publicFields: [
+                        "duration_ms": diagnosticMilliseconds(since: startedAt),
+                        "kind": "drawing",
+                        "mode": "replace"
+                    ],
+                    error: DiagnosticErrorSnapshot(error)
+                )
+            )
             statusMessage = "Import failed: \(error.localizedDescription)"
         }
     }
@@ -329,7 +388,35 @@ struct CanvasScreen: View {
             phaseRawValue: phaseRawValue,
             dynamics: dynamics
         )
-        previousStylusSample = isTerminalTouchPhase(phaseRawValue) ? nil : normalizedSample
+        let inputKind = pencilInteractionInputKind(inputTypeRawValue)
+        let phase = pencilInteractionPhase(phaseRawValue)
+        let interactionSample = PencilInteractionSample(
+            timestamp: timestamp,
+            force: force,
+            maximumPossibleForce: maximumPossibleForce,
+            altitudeAngle: altitudeAngle,
+            velocity: dynamics.velocity,
+            inputKind: inputKind
+        )
+        if logsVerbosePencilSamples {
+            runtimeDiagnostics.sink.emit(
+                pencilSampleDiagnosticEvent(
+                    x: x,
+                    y: y,
+                    force: force,
+                    maximumPossibleForce: maximumPossibleForce,
+                    altitudeAngle: altitudeAngle,
+                    azimuthAngle: azimuthAngle,
+                    rollAngle: rollAngle,
+                    sample: interactionSample,
+                    phase: phase
+                )
+            )
+        }
+        if let summary = interactionAccumulator.record(interactionSample, phase: phase) {
+            runtimeDiagnostics.sink.emit(pencilInteractionSummaryEvent(summary, phase: phase))
+        }
+        previousStylusSample = phase.isTerminal ? nil : normalizedSample
         onInputSample(
             x,
             y,
@@ -342,6 +429,10 @@ struct CanvasScreen: View {
             inputTypeRawValue,
             phaseRawValue
         )
+    }
+
+    private var logsVerbosePencilSamples: Bool {
+        shouldLogPencilSamples(runtimeDiagnostics)
     }
 
     private func recordHover(
@@ -439,9 +530,110 @@ private func defaultAllowsFingerDrawing() -> Bool {
 #endif
 }
 
-private func isTerminalTouchPhase(_ rawValue: Int) -> Bool {
-    guard let phase = UITouch.Phase(rawValue: rawValue) else {
-        return false
+private func pencilInteractionInputKind(_ rawValue: Int) -> PencilInteractionInputKind {
+    switch UITouch.TouchType(rawValue: rawValue) {
+    case .direct:
+        .touch
+    case .indirect:
+        .indirect
+    case .pencil:
+        .pencil
+    case .indirectPointer:
+        .pointer
+    case nil:
+        .unknown
+    @unknown default:
+        .unknown
     }
-    return phase == .ended || phase == .cancelled
+}
+
+private func pencilInteractionPhase(_ rawValue: Int) -> PencilInteractionPhase {
+    switch UITouch.Phase(rawValue: rawValue) {
+    case .began:
+        .began
+    case .moved:
+        .moved
+    case .stationary:
+        .stationary
+    case .ended:
+        .ended
+    case .cancelled:
+        .cancelled
+    case .regionEntered, .regionMoved, .regionExited, nil:
+        .unknown
+    @unknown default:
+        .unknown
+    }
+}
+
+func pencilSampleDiagnosticEvent(
+    x: Double,
+    y: Double,
+    force: Double,
+    maximumPossibleForce: Double,
+    altitudeAngle: Double,
+    azimuthAngle: Double,
+    rollAngle: Double?,
+    sample: PencilInteractionSample,
+    phase: PencilInteractionPhase
+) -> DiagnosticEvent {
+    DiagnosticEvent(
+        .pencilSample,
+        publicFields: [
+            "altitude": pencilDiagnosticNumber(altitudeAngle),
+            "azimuth": pencilDiagnosticNumber(azimuthAngle),
+            "force": pencilDiagnosticNumber(force),
+            "input_kind": sample.inputKind.rawValue,
+            "maximum_force": pencilDiagnosticNumber(maximumPossibleForce),
+            "phase": phase.rawValue,
+            "pressure": pencilDiagnosticNumber(sample.pressure),
+            "roll": optionalPencilDiagnosticNumber(rollAngle),
+            "tilt": pencilDiagnosticNumber(sample.tilt),
+            "velocity": pencilDiagnosticNumber(sample.velocity)
+        ],
+        privateFields: [
+            "x": pencilDiagnosticNumber(x),
+            "y": pencilDiagnosticNumber(y)
+        ]
+    )
+}
+
+func pencilInteractionSummaryEvent(
+    _ summary: PencilInteractionSummary,
+    phase: PencilInteractionPhase
+) -> DiagnosticEvent {
+    DiagnosticEvent(
+        .pencilInteractionSummary,
+        publicFields: [
+            "duration": pencilDiagnosticNumber(summary.duration),
+            "input_kind": summary.inputKind.rawValue,
+            "invalid_sample_count": String(summary.invalidSampleCount),
+            "maximum_pressure": pencilDiagnosticNumber(summary.maximumPressure),
+            "maximum_tilt": pencilDiagnosticNumber(summary.maximumTilt),
+            "maximum_velocity": pencilDiagnosticNumber(summary.maximumVelocity),
+            "minimum_pressure": pencilDiagnosticNumber(summary.minimumPressure),
+            "minimum_tilt": pencilDiagnosticNumber(summary.minimumTilt),
+            "sample_count": String(summary.sampleCount),
+            "terminal_phase": phase.rawValue
+        ]
+    )
+}
+
+private func pencilDiagnosticNumber(_ value: Double) -> String {
+    guard value.isFinite else {
+        return "invalid"
+    }
+    return String(
+        format: "%.4f",
+        locale: Locale(identifier: "en_US_POSIX"),
+        value
+    )
+}
+
+private func optionalPencilDiagnosticNumber(_ value: Double?) -> String {
+    value.map(pencilDiagnosticNumber) ?? "unavailable"
+}
+
+private func diagnosticMilliseconds(since date: Date) -> String {
+    String(Int(max(0, Date().timeIntervalSince(date) * 1_000).rounded()))
 }

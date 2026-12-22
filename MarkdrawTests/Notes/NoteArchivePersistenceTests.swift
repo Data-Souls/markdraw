@@ -5,15 +5,25 @@ import XCTest
 
 final class NoteArchivePersistenceTests: XCTestCase {
     private var directory: URL!
+    private var diagnostics: DiagnosticCapture!
 
     override func setUpWithError() throws {
+        diagnostics = DiagnosticCapture()
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
-        try FileManager.default.removeItem(at: directory)
+        if let diagnostics {
+            diagnostics.attach(to: self)
+        }
+        if let directory {
+            attachPersistenceManifest(for: directory, to: self)
+            try FileManager.default.removeItem(at: directory)
+        }
+        diagnostics = nil
+        directory = nil
     }
 
     func testMixedArchiveRoundTripsAsBinaryPropertyList() throws {
@@ -96,7 +106,8 @@ final class NoteArchivePersistenceTests: XCTestCase {
         let result = try loadOrCreateNoteArchive(
             at: noteURL,
             legacyDrawingURL: legacyURL,
-            now: Date(timeIntervalSince1970: 100)
+            now: Date(timeIntervalSince1970: 100),
+            diagnostics: diagnostics.sink
         )
 
         XCTAssertEqual(result.origin, .migratedLegacy)
@@ -108,6 +119,7 @@ final class NoteArchivePersistenceTests: XCTestCase {
         XCTAssertEqual(migratedDrawing.bounds, legacyDrawing.bounds)
         XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
         XCTAssertEqual(try loadNoteArchive(from: noteURL), result.archive)
+        XCTAssertEqual(diagnostics.events.map(\.code), [.legacyDrawingMigrated])
     }
 
     func testMissingArchiveWithInvalidLegacyDrawingCreatesStarter() throws {
@@ -117,13 +129,18 @@ final class NoteArchivePersistenceTests: XCTestCase {
 
         let result = try loadOrCreateNoteArchive(
             at: noteURL,
-            legacyDrawingURL: legacyURL
+            legacyDrawingURL: legacyURL,
+            diagnostics: diagnostics.sink
         )
 
         XCTAssertEqual(result.origin, .created)
         XCTAssertEqual(result.archive.document.title, "Untitled Note")
         XCTAssertNoThrow(
             try PKDrawing(data: XCTUnwrap(result.archive.document.blocks[1].drawingData))
+        )
+        XCTAssertEqual(
+            diagnostics.events.map(\.code),
+            [.legacyDrawingRejected, .archiveCreated]
         )
     }
 
@@ -136,7 +153,8 @@ final class NoteArchivePersistenceTests: XCTestCase {
         let result = try loadOrCreateNoteArchive(
             at: noteURL,
             now: Date(timeIntervalSince1970: 123),
-            recoveryID: recoveryID
+            recoveryID: recoveryID,
+            diagnostics: diagnostics.sink
         )
         guard case let .recoveredCorrupt(recoveryURL) = result.origin else {
             return XCTFail("Expected a recovered corrupt archive")
@@ -145,6 +163,14 @@ final class NoteArchivePersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: recoveryURL), corruptData)
         XCTAssertTrue(recoveryURL.lastPathComponent.contains(recoveryID.uuidString))
         XCTAssertEqual(try loadNoteArchive(from: noteURL), result.archive)
+        XCTAssertEqual(
+            diagnostics.events.map(\.code),
+            [.archiveValidationFailed, .archiveRecovered]
+        )
+        XCTAssertEqual(
+            diagnostics.events.last?.privateHashFields["recovery_id"],
+            recoveryID.uuidString
+        )
     }
 
     func testExistingValidArchiveIsLoadedWithoutReplacement() throws {
@@ -152,9 +178,72 @@ final class NoteArchivePersistenceTests: XCTestCase {
         let archive = NoteArchive(document: makeStarterNote())
         try saveNoteArchive(archive, to: noteURL)
 
-        let result = try loadOrCreateNoteArchive(at: noteURL)
+        let result = try loadOrCreateNoteArchive(at: noteURL, diagnostics: diagnostics.sink)
 
         XCTAssertEqual(result, NoteLoadResult(archive: archive, origin: .existing))
+        XCTAssertEqual(diagnostics.events.map(\.code), [.archiveLoaded])
+    }
+
+    func testMissingArchiveCreatesStarterAndReportsOrigin() throws {
+        let noteURL = directory.appendingPathComponent("Current.markdrawnote")
+
+        let result = try loadOrCreateNoteArchive(at: noteURL, diagnostics: diagnostics.sink)
+
+        XCTAssertEqual(result.origin, .created)
+        XCTAssertEqual(diagnostics.events.map(\.code), [.archiveCreated])
+    }
+
+    func testUnreadableArchiveReportsReadFailure() throws {
+        let noteURL = directory.appendingPathComponent("Current.markdrawnote", isDirectory: true)
+        try FileManager.default.createDirectory(at: noteURL, withIntermediateDirectories: true)
+
+        XCTAssertThrowsError(
+            try loadOrCreateNoteArchive(at: noteURL, diagnostics: diagnostics.sink)
+        )
+
+        XCTAssertEqual(diagnostics.events.map(\.code), [.archiveLoadFailed])
+        XCTAssertNotNil(diagnostics.events.last?.error)
+    }
+
+    func testInitialArchiveWriteFailureReportsStage() throws {
+        let blockingFile = directory.appendingPathComponent("blocking-file")
+        try Data([0]).write(to: blockingFile)
+        let noteURL = blockingFile.appendingPathComponent("Current.markdrawnote")
+
+        XCTAssertThrowsError(
+            try loadOrCreateNoteArchive(at: noteURL, diagnostics: diagnostics.sink)
+        )
+
+        XCTAssertEqual(diagnostics.events.map(\.code), [.archiveWriteFailed])
+        XCTAssertEqual(diagnostics.events.last?.publicFields["stage"], "initial-write")
+        XCTAssertNotNil(diagnostics.events.last?.error)
+    }
+
+    func testRecoveryFailureReportsValidationThenRecoveryFailure() throws {
+        let noteURL = directory.appendingPathComponent("Current.markdrawnote")
+        try Data("corrupt".utf8).write(to: noteURL)
+        let recoveryID = UUID()
+        let now = Date(timeIntervalSince1970: 123)
+        let recoveryURL = directory.appendingPathComponent(
+            "Current.recovered-123000-\(recoveryID.uuidString).markdrawnote"
+        )
+        try Data("occupied".utf8).write(to: recoveryURL)
+
+        XCTAssertThrowsError(
+            try loadOrCreateNoteArchive(
+                at: noteURL,
+                now: now,
+                recoveryID: recoveryID,
+                diagnostics: diagnostics.sink
+            )
+        )
+
+        XCTAssertEqual(
+            diagnostics.events.map(\.code),
+            [.archiveValidationFailed, .archiveRecoveryFailed]
+        )
+        XCTAssertNotNil(diagnostics.events.last?.error)
+        XCTAssertEqual(try Data(contentsOf: noteURL), Data("corrupt".utf8))
     }
 
     func testExportUsesSanitizedTitleAndCanBeReopened() throws {
@@ -176,7 +265,7 @@ final class NoteArchivePersistenceTests: XCTestCase {
 
     func testWriterDropsOlderRevisions() async throws {
         let noteURL = directory.appendingPathComponent("Current.markdrawnote")
-        let writer = NoteArchiveWriter(destinationURL: noteURL)
+        let writer = NoteArchiveWriter(destinationURL: noteURL, diagnostics: diagnostics.sink)
         let newer = NoteArchive(
             document: renamedStarterNote("Newer", at: Date(timeIntervalSince1970: 20))
         )
@@ -184,12 +273,50 @@ final class NoteArchivePersistenceTests: XCTestCase {
             document: renamedStarterNote("Older", at: Date(timeIntervalSince1970: 10))
         )
 
-        let wroteNewer = try await writer.save(newer, revision: 2)
-        let wroteOlder = try await writer.save(older, revision: 1)
+        let newerDisposition = try await writer.save(newer, revision: 2)
+        let olderDisposition = try await writer.save(older, revision: 1)
 
-        XCTAssertTrue(wroteNewer)
-        XCTAssertFalse(wroteOlder)
+        XCTAssertEqual(newerDisposition, .written)
+        XCTAssertEqual(olderDisposition, .skippedStale(latestSeenRevision: 2))
         XCTAssertEqual(try loadNoteArchive(from: noteURL), newer)
+        XCTAssertEqual(
+            diagnostics.events.map(\.code),
+            [.archiveWriteCompleted, .archiveWriteSkipped]
+        )
+        XCTAssertEqual(diagnostics.events.last?.publicFields["reason"], "stale")
+    }
+
+    func testWriterSkipsDuplicateRevision() async throws {
+        let noteURL = directory.appendingPathComponent("Current.markdrawnote")
+        let writer = NoteArchiveWriter(destinationURL: noteURL, diagnostics: diagnostics.sink)
+        let archive = NoteArchive(document: makeStarterNote())
+
+        let firstDisposition = try await writer.save(archive, revision: 1)
+        let duplicateDisposition = try await writer.save(archive, revision: 1)
+
+        XCTAssertEqual(firstDisposition, .written)
+        XCTAssertEqual(duplicateDisposition, .skippedDuplicate)
+        XCTAssertEqual(diagnostics.events.last?.code, .archiveWriteSkipped)
+        XCTAssertEqual(diagnostics.events.last?.publicFields["reason"], "duplicate")
+    }
+
+    func testWriterReportsInjectedWriteFailure() async throws {
+        let blockingFile = directory.appendingPathComponent("blocking-file")
+        try Data([0]).write(to: blockingFile)
+        let noteURL = blockingFile.appendingPathComponent("Current.markdrawnote")
+        let writer = NoteArchiveWriter(
+            destinationURL: noteURL,
+            diagnostics: diagnostics.sink
+        )
+
+        do {
+            _ = try await writer.save(NoteArchive(document: makeStarterNote()), revision: 1)
+            XCTFail("Expected the injected write failure")
+        } catch {
+            XCTAssertEqual(diagnostics.events.map(\.code), [.archiveWriteFailed])
+            XCTAssertEqual(diagnostics.events.last?.publicFields["stage"], "writer")
+            XCTAssertNotNil(diagnostics.events.last?.error)
+        }
     }
 
     private func renamedStarterNote(_ title: String, at date: Date) -> NoteDocument {

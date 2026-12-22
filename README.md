@@ -4,7 +4,7 @@ Markdraw is a native iPad proof of concept for one local, autosaved note. A note
 
 Markdown blocks can switch independently between source editing and a native GitHub-Flavored Markdown preview. Sketch blocks show read-only 4:3 thumbnails and open a full-screen PencilKit workspace for Apple Pencil drawing. Blocks can be added, moved up or down, and deleted with confirmation.
 
-The app supports iPadOS 18 and later. It does not impose an Apple Silicon runtime gate, but the physical acceptance target is an M-series iPad with a compatible Apple Pencil. The repository development baseline is Xcode 26.6 with the iPadOS 26.5 platform and simulator runtime.
+The app supports iPadOS 18 and later. It does not impose an Apple Silicon runtime gate, but the physical acceptance target is an M-series iPad with a compatible Apple Pencil. The repository development baseline is Xcode 27.3 with the iPadOS 27.3 platform and the iPadOS 26.5 simulator runtime.
 
 ## Note page
 
@@ -74,9 +74,9 @@ packages:
 
 ## Prerequisites
 
-- macOS capable of running Xcode 26.6
-- Full Xcode 26.6, not only the Command Line Tools
-- iPadOS 26.5 platform and simulator runtime installed through Xcode
+- macOS capable of running Xcode 27.3
+- Full Xcode 27.3, not only the Command Line Tools
+- iPadOS 27.3 platform and iPadOS 26.5 simulator runtime installed through Xcode
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 - An Apple Account in Xcode for physical-device signing
 - A compatible M-series iPad and Apple Pencil for the [physical acceptance matrix](docs/apple-pencil-test-matrix.md)
@@ -95,10 +95,16 @@ Install the iPadOS 26.5 runtime from **Xcode > Settings > Components** if it is 
 ./scripts/check-environment.sh
 ```
 
-The check verifies Xcode 26.6, first-launch components, the iOS 26.5 SDK and Simulator runtime, an available iPad Pro 13-inch (M5) simulator running iOS 26.5, and XcodeGen. Signing and a paired device are checked separately because they are required only for physical testing:
+The check verifies Xcode 27.3, first-launch components, the iOS 27.3 SDK, the iOS 26.5 Simulator runtime, an available iPad Pro 13-inch (M5) simulator running iOS 26.5, and XcodeGen. Signing and a paired physical iPad are checked separately because they are required only for physical testing:
 
 ```sh
 ./scripts/check-environment.sh --require-device
+```
+
+Pass `--verbose` to either check when a probe fails. Verbose mode prints only failing probe diagnostics, masks user paths, email addresses, device identifiers, signing fingerprints, and common credential fields, and limits the amount of captured output. Unknown arguments are rejected. The equivalent Make target for the Simulator check is:
+
+```sh
+make check-verbose
 ```
 
 ## Generate, build, and test
@@ -107,16 +113,21 @@ The Makefile exposes the standard workflow:
 
 ```sh
 make check
+make check-verbose
 make generate
 make build
 make test
+make logs
+make logs-history
 make open
 ```
 
-`make build` and `make test` regenerate `Markdraw.xcodeproj` and target the pinned iPad Pro 13-inch (M5) simulator on iOS 26.5. Both `Markdraw.xcodeproj/` and `Markdraw/Info.plist` are ignored XcodeGen outputs; make changes in `project.yml` and regenerate them. The equivalent direct commands are:
+`make build` and `make test` regenerate `Markdraw.xcodeproj` and target the pinned iPad Pro 13-inch (M5) simulator on iOS 26.5. Each test run prints its artifact path and writes a timestamped, ignored result bundle under `DerivedData/TestResults/`. Xcode collects expanded diagnostics only for failing tests. Both `Markdraw.xcodeproj/` and `Markdraw/Info.plist` are ignored XcodeGen outputs; make changes in `project.yml` and regenerate them. The equivalent direct commands are:
 
 ```sh
 xcodegen generate
+mkdir -p DerivedData/TestResults
+result_bundle="DerivedData/TestResults/Markdraw-$(date +%Y%m%d-%H%M%S).xcresult"
 
 xcodebuild \
   -project Markdraw.xcodeproj \
@@ -128,6 +139,8 @@ xcodebuild \
   -project Markdraw.xcodeproj \
   -scheme Markdraw \
   -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=26.5' \
+  -resultBundlePath "$result_bundle" \
+  -collect-test-diagnostics on-failure \
   test
 ```
 
@@ -137,13 +150,50 @@ If the destination is missing, install the iOS 26.5 runtime and add the named si
 xcrun simctl list devices available
 ```
 
-The retained 40-test POC suite covers note reducers, archive validation and persistence, autosave revision ordering, migration and recovery, Markdown presentation, PencilKit integration, drawing persistence, and the primary note-page UI flows. The bundle identifier is `com.gustavoalmeida.markdraw`.
+The test suite covers note reducers, archive validation and persistence, autosave revision ordering, migration and recovery, Markdown presentation, structured diagnostics, PencilKit integration, drawing persistence, and the primary note-page UI flows. The bundle identifier is `com.gustavoalmeida.markdraw`.
+
+## Logging and test diagnostics
+
+Markdraw writes privacy-safe Apple Unified Logging events under subsystem `com.gustavoalmeida.markdraw`. The fixed categories are `lifecycle`, `note`, `persistence`, `file-transfer`, `canvas`, and `pencil`. Debug transitions, normal operations, important lifecycle or persistence outcomes, caught failures, and invariant failures use progressively stronger unified-log levels. Markdraw does not write a custom log file, send telemetry, or provide an in-app log export.
+
+Every launch has a public diagnostic run ID so one interaction can be followed across categories. The app generates an ID by default. UI tests pass a stable ID based on the test name, and a manual launch can pass `--diagnostic-run-id VALUE`. Error type, domain, and code are public diagnostic fields; localized error text remains private. Note titles, Markdown source, drawing bytes, filenames, absolute URLs, and raw note identifiers are never public log fields.
+
+With the pinned Simulator booted, stream current events or inspect recent history with:
+
+```sh
+make logs
+make logs-history
+make logs-history LOG_HISTORY=30m
+```
+
+`make logs` includes debug events until interrupted. `make logs-history` defaults to the previous hour. Xcode shows the same events in its debug console, and Console can stream a paired iPad after filtering for the subsystem. Unified Logging retention is controlled by the operating system, so capture the relevant interval during physical-device acceptance instead of relying on indefinite history.
+
+Per-sample Pencil logging is intentionally disabled in the generated Run scheme. Enable the `--log-pencil-samples` argument in **Product > Scheme > Edit Scheme > Run > Arguments** only for a focused reproduction. Normal runs emit interaction summaries without coordinates; opt-in sample events are high volume and keep coordinates private. The flag does not make Simulator input valid evidence for physical Apple Pencil delivery.
+
+Inspect a test result bundle and export its retained failure attachments with:
+
+```sh
+xcrun xcresulttool get test-results summary \
+  --path DerivedData/TestResults/Markdraw-YYYYMMDD-HHMMSS.xcresult
+
+xcrun xcresulttool export attachments \
+  --path DerivedData/TestResults/Markdraw-YYYYMMDD-HHMMSS.xcresult \
+  --output-path /tmp/markdraw-test-attachments \
+  --only-failures
+
+xcrun xcresulttool export diagnostics \
+  --path DerivedData/TestResults/Markdraw-YYYYMMDD-HHMMSS.xcresult \
+  --output-path /tmp/markdraw-test-diagnostics
+```
+
+Diagnostic-aware tests retain redacted structured event traces and persistence manifests when they fail. UI tests group actions into named activities and retain a screenshot, the application hierarchy, and their diagnostic run ID on failure. These artifacts stay inside the `.xcresult` bundle until explicitly exported and are ready for later CI artifact collection without choosing a CI provider now.
 
 ## Architecture
 
 Markdraw keeps serializable note state functional and isolates framework-owned reference types at the UI and persistence boundaries:
 
 - `MarkdrawApp` creates a `NoteSession`, presents `NotePageView`, and flushes the note when the scene leaves the active state.
+- `DiagnosticEvent` values pass through a pure descriptor mapping before a closure-backed `DiagnosticsSink` writes to fixed Apple `Logger` categories. Tests inject isolated sinks without reading the operating system log store.
 - `NoteDocument`, `NoteBlock`, `NoteAction`, and `reduceNote` define the value model and pure note transitions. Markdown preview selection remains transient SwiftUI state.
 - `NoteSession` coordinates reducer actions and the 500 ms autosave debounce. `NoteArchiveWriter` serializes atomic archive writes and rejects stale revisions.
 - `MarkdownPresentation` converts swift-markdown’s syntax tree into renderer-independent value types. `MarkdownPresentationView` renders those values with native SwiftUI views.

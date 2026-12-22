@@ -1,3 +1,4 @@
+import Foundation
 import PencilKit
 import SwiftUI
 import UIKit
@@ -50,6 +51,7 @@ struct PencilCanvas: UIViewRepresentable {
     let onDoubleTap: PencilTapHandler
     let onSqueeze: PencilSqueezeHandler
     let onDrawingChange: PencilDrawingChangeHandler?
+    let runtimeDiagnostics: RuntimeDiagnostics
 
     init(
         controller: PencilCanvasController,
@@ -59,7 +61,8 @@ struct PencilCanvas: UIViewRepresentable {
         onHover: @escaping PencilHoverHandler,
         onDoubleTap: @escaping PencilTapHandler,
         onSqueeze: @escaping PencilSqueezeHandler,
-        onDrawingChange: PencilDrawingChangeHandler? = nil
+        onDrawingChange: PencilDrawingChangeHandler? = nil,
+        runtimeDiagnostics: RuntimeDiagnostics = .disabled
     ) {
         self.controller = controller
         self.initialDrawingData = initialDrawingData
@@ -69,6 +72,7 @@ struct PencilCanvas: UIViewRepresentable {
         self.onDoubleTap = onDoubleTap
         self.onSqueeze = onSqueeze
         self.onDrawingChange = onDrawingChange
+        self.runtimeDiagnostics = runtimeDiagnostics
     }
 
     func makeCoordinator() -> Coordinator {
@@ -77,7 +81,8 @@ struct PencilCanvas: UIViewRepresentable {
             onSample: onSample,
             onHover: onHover,
             onDoubleTap: onDoubleTap,
-            onSqueeze: onSqueeze
+            onSqueeze: onSqueeze,
+            runtimeDiagnostics: runtimeDiagnostics
         )
     }
 
@@ -97,11 +102,21 @@ struct PencilCanvas: UIViewRepresentable {
         canvasView.accessibilityLabel = "Drawing canvas"
         canvasView.accessibilityHint = "Draw with Apple Pencil, or enable any input to draw with touch, mouse, or trackpad."
 
-        if
-            let initialDrawingData,
-            let drawing = try? PKDrawing(data: initialDrawingData)
-        {
-            canvasView.drawing = drawing
+        if let initialDrawingData {
+            do {
+                canvasView.drawing = try PKDrawing(data: initialDrawingData)
+            } catch {
+                runtimeDiagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .pencilDrawingDecodeFailed,
+                        publicFields: [
+                            "byte_count": String(initialDrawingData.count),
+                            "context": "initial-canvas"
+                        ],
+                        error: DiagnosticErrorSnapshot(error)
+                    )
+                )
+            }
         }
 
         canvasView.delegate = context.coordinator
@@ -164,7 +179,9 @@ struct PencilCanvas: UIViewRepresentable {
         var onHover: PencilHoverHandler
         var onDoubleTap: PencilTapHandler
         var onSqueeze: PencilSqueezeHandler
+        let runtimeDiagnostics: RuntimeDiagnostics
         var isActive = true
+        var lastHoverStateRawValue: Int?
         weak var telemetryRecognizer: CanvasTelemetryGestureRecognizer?
         weak var hoverRecognizer: UIHoverGestureRecognizer?
         weak var pencilInteraction: UIPencilInteraction?
@@ -174,13 +191,15 @@ struct PencilCanvas: UIViewRepresentable {
             onSample: @escaping CanvasSampleHandler,
             onHover: @escaping PencilHoverHandler,
             onDoubleTap: @escaping PencilTapHandler,
-            onSqueeze: @escaping PencilSqueezeHandler
+            onSqueeze: @escaping PencilSqueezeHandler,
+            runtimeDiagnostics: RuntimeDiagnostics
         ) {
             self.controller = controller
             self.onSample = onSample
             self.onHover = onHover
             self.onDoubleTap = onDoubleTap
             self.onSqueeze = onSqueeze
+            self.runtimeDiagnostics = runtimeDiagnostics
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -212,6 +231,36 @@ struct PencilCanvas: UIViewRepresentable {
                 x: location.x - view.bounds.minX,
                 y: location.y - view.bounds.minY
             )
+            if lastHoverStateRawValue != recognizer.state.rawValue {
+                runtimeDiagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .pencilHoverTransition,
+                        publicFields: [
+                            "state": hoverStateLogLabel(recognizer.state),
+                            "z_offset": diagnosticNumber(Double(recognizer.zOffset))
+                        ]
+                    )
+                )
+                lastHoverStateRawValue = recognizer.state.rawValue
+            }
+            if logsVerbosePencilSamples {
+                runtimeDiagnostics.sink.emit(
+                    DiagnosticEvent(
+                        .pencilHoverSample,
+                        publicFields: [
+                            "altitude": diagnosticNumber(Double(recognizer.altitudeAngle)),
+                            "azimuth": diagnosticNumber(Double(recognizer.azimuthAngle(in: view))),
+                            "roll": optionalDiagnosticNumber(reportedHoverRollAngle(recognizer.rollAngle)),
+                            "state": hoverStateLogLabel(recognizer.state),
+                            "z_offset": diagnosticNumber(Double(recognizer.zOffset))
+                        ],
+                        privateFields: [
+                            "x": diagnosticNumber(Double(viewportLocation.x)),
+                            "y": diagnosticNumber(Double(viewportLocation.y))
+                        ]
+                    )
+                )
+            }
             onHover(
                 Double(viewportLocation.x),
                 Double(viewportLocation.y),
@@ -229,6 +278,18 @@ struct PencilCanvas: UIViewRepresentable {
         ) {
             let pose = tap.hoverPose
             let preferredAction = UIPencilInteraction.preferredTapAction
+            runtimeDiagnostics.sink.emit(
+                DiagnosticEvent(
+                    .pencilDoubleTap,
+                    publicFields: pencilPosePublicFields(
+                        timestamp: tap.timestamp,
+                        actionRawValue: preferredAction.rawValue,
+                        altitudeAngle: pose.map { Double($0.altitudeAngle) },
+                        azimuthAngle: pose.map { Double($0.azimuthAngle) },
+                        rollAngle: pose.map { Double($0.rollAngle) }
+                    )
+                )
+            )
             onDoubleTap(
                 tap.timestamp,
                 preferredAction.rawValue,
@@ -247,6 +308,20 @@ struct PencilCanvas: UIViewRepresentable {
         ) {
             let pose = squeeze.hoverPose
             let preferredAction = UIPencilInteraction.preferredSqueezeAction
+            var publicFields = pencilPosePublicFields(
+                timestamp: squeeze.timestamp,
+                actionRawValue: preferredAction.rawValue,
+                altitudeAngle: pose.map { Double($0.altitudeAngle) },
+                azimuthAngle: pose.map { Double($0.azimuthAngle) },
+                rollAngle: pose.map { Double($0.rollAngle) }
+            )
+            publicFields["phase"] = squeezePhaseLogLabel(squeeze.phase)
+            runtimeDiagnostics.sink.emit(
+                DiagnosticEvent(
+                    .pencilSqueeze,
+                    publicFields: publicFields
+                )
+            )
             onSqueeze(
                 squeeze.timestamp,
                 Int(squeeze.phase.rawValue),
@@ -262,7 +337,16 @@ struct PencilCanvas: UIViewRepresentable {
                 controller.performPreferredPencilAction(preferredAction)
             }
         }
+
+        private var logsVerbosePencilSamples: Bool {
+            shouldLogPencilSamples(runtimeDiagnostics)
+        }
     }
+}
+
+func shouldLogPencilSamples(_ runtimeDiagnostics: RuntimeDiagnostics) -> Bool {
+    runtimeDiagnostics.configuration.logsPencilSamples
+        && runtimeDiagnostics.sink.isEnabled(.debug)
 }
 
 private func reportedHoverRollAngle(_ angle: CGFloat) -> Double? {
@@ -270,4 +354,70 @@ private func reportedHoverRollAngle(_ angle: CGFloat) -> Double? {
         return nil
     }
     return Double(angle)
+}
+
+private func diagnosticNumber(_ value: Double) -> String {
+    guard value.isFinite else {
+        return "invalid"
+    }
+    return String(
+        format: "%.4f",
+        locale: Locale(identifier: "en_US_POSIX"),
+        value
+    )
+}
+
+private func optionalDiagnosticNumber(_ value: Double?) -> String {
+    value.map(diagnosticNumber) ?? "unavailable"
+}
+
+private func hoverStateLogLabel(_ state: UIGestureRecognizer.State) -> String {
+    switch state {
+    case .possible:
+        "possible"
+    case .began:
+        "began"
+    case .changed:
+        "changed"
+    case .ended:
+        "ended"
+    case .cancelled:
+        "cancelled"
+    case .failed:
+        "failed"
+    @unknown default:
+        "unknown"
+    }
+}
+
+private func squeezePhaseLogLabel(_ phase: UIPencilInteraction.Phase) -> String {
+    switch phase {
+    case .began:
+        "began"
+    case .changed:
+        "changed"
+    case .ended:
+        "ended"
+    case .cancelled:
+        "cancelled"
+    @unknown default:
+        "unknown"
+    }
+}
+
+private func pencilPosePublicFields(
+    timestamp: TimeInterval,
+    actionRawValue: Int,
+    altitudeAngle: Double?,
+    azimuthAngle: Double?,
+    rollAngle: Double?
+) -> [String: String] {
+    [
+        "action_raw": String(actionRawValue),
+        "altitude": optionalDiagnosticNumber(altitudeAngle),
+        "azimuth": optionalDiagnosticNumber(azimuthAngle),
+        "has_pose": String(altitudeAngle != nil),
+        "roll": optionalDiagnosticNumber(rollAngle),
+        "timestamp": diagnosticNumber(timestamp)
+    ]
 }

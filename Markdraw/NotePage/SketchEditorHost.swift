@@ -6,6 +6,7 @@ struct SketchEditorHost: View {
     @State private var showsShareSheet = false
 
     let initialDrawingData: Data
+    let diagnostics: RuntimeDiagnostics
     let onDrawingChange: (Data) -> Void
     let onSave: DrawingDataHandler
     let onDone: () -> Void
@@ -16,7 +17,8 @@ struct SketchEditorHost: View {
             onSave: onSave,
             onExport: prepareDrawingExport,
             onDrawingChange: onDrawingChange,
-            onDone: onDone
+            onDone: onDone,
+            runtimeDiagnostics: diagnostics
         )
         .sheet(isPresented: $showsShareSheet) {
             ShareSheet(activityItems: exportURLs)
@@ -24,11 +26,49 @@ struct SketchEditorHost: View {
     }
 
     private func prepareDrawingExport(_ data: Data) throws {
-        let drawing = try PKDrawing(data: data)
-        let directory = try sketchExportDirectory()
-        let export = try exportDrawing(drawing, to: directory)
+        let prepared = try prepareSketchExport(
+            data: data,
+            diagnostics: diagnostics.sink,
+            directory: { try sketchExportDirectory() }
+        )
+        let export = try exportDrawing(
+            prepared.drawing,
+            to: prepared.directory,
+            diagnostics: diagnostics.sink
+        )
         exportURLs = [export.pencilKit, export.png]
         showsShareSheet = true
+    }
+}
+
+func prepareSketchExport(
+    data: Data,
+    diagnostics: DiagnosticsSink = .disabled,
+    now: () -> Date = Date.init,
+    directory: () throws -> URL
+) throws -> (drawing: PKDrawing, directory: URL) {
+    let startedAt = now()
+    do {
+        return (
+            try PKDrawing(data: data),
+            try directory()
+        )
+    } catch {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .exportFailed,
+                publicFields: [
+                    "byte_count": String(data.count),
+                    "duration_ms": String(
+                        Int((now().timeIntervalSince(startedAt) * 1_000).rounded())
+                    ),
+                    "kind": "drawing",
+                    "stage": "preflight",
+                ],
+                error: DiagnosticErrorSnapshot(error)
+            )
+        )
+        throw error
     }
 }
 

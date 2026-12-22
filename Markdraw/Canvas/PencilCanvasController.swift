@@ -60,6 +60,8 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     @Published private(set) var selectedTool: CanvasTool? = .pen
     @Published private(set) var isToolPickerVisible = false
 
+    private let diagnostics: DiagnosticsSink
+    private let timing: CanvasTiming
     private weak var canvasView: PKCanvasView?
     private let toolPicker = PKToolPicker()
     private var toolState = DrawingToolState.initial
@@ -82,7 +84,12 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     private var hasPendingDrawingChange = false
     private var isApplyingDrawing = false
 
-    override init() {
+    init(
+        diagnostics: DiagnosticsSink = .disabled,
+        timing: CanvasTiming = .live
+    ) {
+        self.diagnostics = diagnostics
+        self.timing = timing
         super.init()
         configureUndoManager()
         observeUndoGroupClosures()
@@ -96,6 +103,12 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
         let isReplacingCanvas = self.canvasView != nil
         if let previousCanvas = self.canvasView {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasDisconnected,
+                    publicFields: ["reason": "replaced"]
+                )
+            )
             previousCanvas.isDrawingEnabled = false
             detachedDrawing = previousCanvas.drawing
             toolPicker.removeObserver(previousCanvas)
@@ -122,6 +135,15 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             lastReportedDrawing = activeDrawing
         }
         schedulePendingReplacement()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasConnected,
+                publicFields: [
+                    "replaced": String(isReplacingCanvas),
+                    "stroke_count": String(canvasView.drawing.strokes.count)
+                ]
+            )
+        )
     }
 
     /// Installs an observer for completed drawing changes without reporting the current drawing.
@@ -141,6 +163,7 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     @discardableResult
     func disconnect(_ canvasView: PKCanvasView) -> Bool {
         guard self.canvasView === canvasView else {
+            emitStaleCallback("disconnect")
             return false
         }
 
@@ -155,11 +178,18 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         synchronizeCanvasState()
         reportDrawingChangeIfNeeded()
         schedulePendingReplacement()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasDisconnected,
+                publicFields: ["reason": "dismantled"]
+            )
+        )
         return true
     }
 
     /// Selects the active drawing tool.
     func selectTool(_ tool: CanvasTool) {
+        let changed = selectedTool != tool
         if let selectedTool, selectedTool != tool {
             previousTool = selectedTool
         }
@@ -171,6 +201,14 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
         if tool != .eraser {
             toolBeforeEraser = tool
+        }
+        if changed {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasToolChanged,
+                    publicFields: ["origin": "toolbar", "tool": tool.rawValue]
+                )
+            )
         }
     }
 
@@ -206,6 +244,7 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
     /// Enables or disables drawing with a finger, mouse, or trackpad.
     func setAllowsFingerDrawing(_ allowsFingerDrawing: Bool) {
+        let changed = toolState.isFingerDrawingEnabled != allowsFingerDrawing
         if toolState.isFingerDrawingEnabled != allowsFingerDrawing {
             toolState = reduceToolState(
                 toolState,
@@ -213,12 +252,35 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             )
         }
         canvasView?.drawingPolicy = allowsFingerDrawing ? .anyInput : .pencilOnly
+        if changed {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasInputPolicyChanged,
+                    publicFields: [
+                        "policy": allowsFingerDrawing ? "any-input" : "pencil-only"
+                    ]
+                )
+            )
+        }
     }
 
     /// Shows or hides the system PencilKit tool picker.
     func setToolPickerVisible(_ visible: Bool) {
+        let changed = isToolPickerVisible != visible
         if isToolPickerVisible != visible {
             isToolPickerVisible = visible
+        }
+
+        if changed {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasToolPickerChanged,
+                    publicFields: [
+                        "origin": "application",
+                        "visible": String(visible)
+                    ]
+                )
+            )
         }
 
         guard let canvasView else {
@@ -244,32 +306,48 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
     /// Undoes the most recent canvas edit.
     func undo() {
-        guard
-            !isToolInteractionActive,
-            drawingUndoManager.groupingLevel == 0,
-            drawingUndoManager.canUndo
-        else {
+        if let reason = historyRejectionReason(canPerform: drawingUndoManager.canUndo) {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasUndoRejected,
+                    publicFields: ["reason": reason]
+                )
+            )
             return
         }
 
         drawingUndoManager.undo()
         synchronizeCanvasState()
         reportDrawingChangeIfNeeded()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasUndoPerformed,
+                publicFields: historyStateFields
+            )
+        )
     }
 
     /// Redoes the most recently undone canvas edit.
     func redo() {
-        guard
-            !isToolInteractionActive,
-            drawingUndoManager.groupingLevel == 0,
-            drawingUndoManager.canRedo
-        else {
+        if let reason = historyRejectionReason(canPerform: drawingUndoManager.canRedo) {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasRedoRejected,
+                    publicFields: ["reason": reason]
+                )
+            )
             return
         }
 
         drawingUndoManager.redo()
         synchronizeCanvasState()
         reportDrawingChangeIfNeeded()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasRedoPerformed,
+                publicFields: historyStateFields
+            )
+        )
     }
 
     /// Removes every stroke from the canvas.
@@ -287,11 +365,25 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
     /// Replaces the active canvas with a native PencilKit drawing.
     func replaceDrawing(with data: Data) throws {
-        let drawing = try PKDrawing(data: data)
-        replaceActiveDrawing(
-            with: drawing,
-            actionName: "Import Drawing"
-        )
+        do {
+            let drawing = try PKDrawing(data: data)
+            replaceActiveDrawing(
+                with: drawing,
+                actionName: "Import Drawing"
+            )
+        } catch {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .pencilDrawingDecodeFailed,
+                    publicFields: [
+                        "byte_count": String(data.count),
+                        "context": "replacement"
+                    ],
+                    error: DiagnosticErrorSnapshot(error)
+                )
+            )
+            throw error
+        }
     }
 
     /// Refreshes history and drawing state after PencilKit changes.
@@ -317,6 +409,7 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     /// Records a PencilKit drawing update and publishes it when no tool interaction is active.
     func canvasDrawingDidChange(on canvasView: PKCanvasView) {
         guard self.canvasView === canvasView else {
+            emitStaleCallback("drawing-change")
             return
         }
 
@@ -327,6 +420,12 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             drawingUndoManager.groupingLevel == 0,
             !isApplyingDrawing
         else {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasDrawingCoalesced,
+                    publicFields: ["reason": drawingCoalescingReason]
+                )
+            )
             return
         }
 
@@ -336,16 +435,19 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     /// Marks the beginning of a PencilKit tool interaction.
     func beginToolInteraction(on canvasView: PKCanvasView) {
         guard self.canvasView === canvasView else {
+            emitStaleCallback("interaction-start")
             return
         }
 
         isToolInteractionActive = true
         synchronizeCanvasState()
+        diagnostics.emit(DiagnosticEvent(.canvasInteractionStarted))
     }
 
     /// Refreshes undo availability after PencilKit closes its native history group.
     func finishToolInteraction(on canvasView: PKCanvasView) {
         guard self.canvasView === canvasView else {
+            emitStaleCallback("interaction-finish")
             return
         }
 
@@ -354,6 +456,12 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         reportDrawingChangeIfNeeded()
         scheduleHistoryAvailabilityRefresh()
         schedulePendingReplacement()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasInteractionFinished,
+                publicFields: historyStateFields
+            )
+        )
     }
 
     func toolPickerSelectedToolItemDidChange(_ toolPicker: PKToolPicker) {
@@ -362,27 +470,47 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         }
 
         let selectedItem = toolPicker.selectedToolItem
+        let toolKind: String
         if let inkingItem = selectedItem as? PKToolPickerInkingItem {
             canvasView.tool = inkingItem.inkingTool
             canvasView.isDrawingEnabled = true
             synchronizeToolbarSelection(with: inkingItem.inkingTool.inkType)
+            toolKind = selectedTool?.rawValue ?? "ink"
         } else if let eraserItem = selectedItem as? PKToolPickerEraserItem {
             canvasView.tool = eraserItem.eraserTool
             canvasView.isDrawingEnabled = true
             synchronizeToolbarSelection(with: .eraser)
+            toolKind = CanvasTool.eraser.rawValue
         } else if let lassoItem = selectedItem as? PKToolPickerLassoItem {
             canvasView.tool = lassoItem.lassoTool
             canvasView.isDrawingEnabled = true
             selectedTool = nil
+            toolKind = "lasso"
         } else {
             canvasView.isDrawingEnabled = false
             selectedTool = nil
+            toolKind = "unsupported"
         }
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasToolChanged,
+                publicFields: ["origin": "tool-picker", "tool": toolKind]
+            )
+        )
     }
 
     func toolPickerVisibilityDidChange(_ toolPicker: PKToolPicker) {
         if isToolPickerVisible != toolPicker.isVisible {
             isToolPickerVisible = toolPicker.isVisible
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasToolPickerChanged,
+                    publicFields: [
+                        "origin": "tool-picker",
+                        "visible": String(toolPicker.isVisible)
+                    ]
+                )
+            )
         }
     }
 
@@ -421,16 +549,44 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
 
     private func replaceActiveDrawing(
         with drawing: PKDrawing,
-        actionName: String
+        actionName: String,
+        recordsRequest: Bool = true
     ) {
+        let replacement = replacementKind(actionName)
+        if recordsRequest {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasReplacementRequested,
+                    publicFields: [
+                        "replacement": replacement,
+                        "stroke_count": String(drawing.strokes.count)
+                    ]
+                )
+            )
+        }
         let previousDrawing = activeDrawing
         guard !drawingsMatch(previousDrawing, drawing) else {
             synchronizeCanvasState()
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasReplacementNoop,
+                    publicFields: ["replacement": replacement]
+                )
+            )
             return
         }
         guard !isToolInteractionActive, drawingUndoManager.groupingLevel == 0 else {
             pendingReplacement = (drawing, actionName)
-            pendingReplacementDeadline = Date().addingTimeInterval(2)
+            pendingReplacementDeadline = timing.now.addingTimeInterval(2)
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasReplacementDeferred,
+                    publicFields: [
+                        "reason": replacementDeferralReason,
+                        "replacement": replacement
+                    ]
+                )
+            )
             schedulePendingReplacement()
             return
         }
@@ -440,16 +596,35 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         synchronizeCanvasState()
         reportDrawingChangeIfNeeded()
         scheduleHistoryAvailabilityRefresh()
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasReplacementApplied,
+                publicFields: [
+                    "replacement": replacement,
+                    "stroke_count": String(drawing.strokes.count)
+                ]
+            )
+        )
     }
 
     private func registerDrawingReplacement(
         _ drawing: PKDrawing,
         actionName: String
     ) {
+        let createsGroup = drawingUndoManager.groupingLevel == 0
+        let groupsByEvent = drawingUndoManager.groupsByEvent
+        if createsGroup {
+            drawingUndoManager.groupsByEvent = false
+            drawingUndoManager.beginUndoGrouping()
+        }
         drawingUndoManager.registerUndo(withTarget: self) { controller in
             controller.restoreDrawing(drawing, actionName: actionName)
         }
         drawingUndoManager.setActionName(actionName)
+        if createsGroup {
+            drawingUndoManager.endUndoGrouping()
+            drawingUndoManager.groupsByEvent = groupsByEvent
+        }
     }
 
     private func restoreDrawing(
@@ -491,6 +666,12 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         }
         guard !isReportingDrawingChange else {
             hasPendingDrawingChange = true
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasDrawingCoalesced,
+                    publicFields: ["reason": "reentrant-publication"]
+                )
+            )
             return
         }
 
@@ -510,7 +691,17 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             }
 
             lastReportedDrawing = drawing
-            drawingChangeHandler(drawing.dataRepresentation())
+            let data = drawing.dataRepresentation()
+            drawingChangeHandler(data)
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasDrawingPublished,
+                    publicFields: [
+                        "byte_count": String(data.count),
+                        "stroke_count": String(drawing.strokes.count)
+                    ]
+                )
+            )
         } while hasPendingDrawingChange
     }
 
@@ -535,7 +726,7 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         }
 
         isReplacementRetryScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        timing.schedule { [weak self] in
             self?.applyPendingReplacementIfReady()
         }
     }
@@ -546,12 +737,22 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             return
         }
         guard !isToolInteractionActive, drawingUndoManager.groupingLevel == 0 else {
-            guard Date() < pendingReplacementDeadline else {
+            guard timing.now < pendingReplacementDeadline else {
+                self.pendingReplacement = nil
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .canvasReplacementExpired,
+                        publicFields: [
+                            "reason": replacementDeferralReason,
+                            "replacement": replacementKind(pendingReplacement.actionName)
+                        ]
+                    )
+                )
                 return
             }
 
             isReplacementRetryScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            timing.schedule(after: 0.05) { [weak self] in
                 self?.applyPendingReplacementIfReady()
             }
             return
@@ -560,7 +761,8 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         self.pendingReplacement = nil
         replaceActiveDrawing(
             with: pendingReplacement.drawing,
-            actionName: pendingReplacement.actionName
+            actionName: pendingReplacement.actionName,
+            recordsRequest: false
         )
     }
 
@@ -573,7 +775,15 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         retiredCanvases.append(
             RetiredCanvasRecord(
                 canvasView: canvasView,
-                deadline: Date().addingTimeInterval(2)
+                deadline: timing.now.addingTimeInterval(2)
+            )
+        )
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasRetired,
+                publicFields: [
+                    "grouping_level": String(canvasView.managedUndoManager?.groupingLevel ?? 0)
+                ]
             )
         )
         scheduleRetirementCheck()
@@ -585,7 +795,7 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         }
 
         isRetirementCheckScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        timing.schedule { [weak self] in
             self?.releaseRetiredCanvasesIfReady()
         }
     }
@@ -595,15 +805,35 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         retiredCanvases.removeAll { record in
             let canvasView = record.canvasView
             guard let undoManager = canvasView.managedUndoManager else {
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .canvasRetirementReleased,
+                        publicFields: ["reason": "already-detached"]
+                    )
+                )
                 return true
             }
             if undoManager.groupingLevel == 0 {
                 undoManager.removeAllActions()
                 canvasView.managedUndoManager = nil
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .canvasRetirementReleased,
+                        publicFields: ["reason": "history-idle"]
+                    )
+                )
                 return true
             }
-            if Date() >= record.deadline {
+            if timing.now >= record.deadline {
                 canvasView.managedUndoManager = nil
+                diagnostics.emit(
+                    DiagnosticEvent(
+                        .canvasRetirementForced,
+                        publicFields: [
+                            "grouping_level": String(undoManager.groupingLevel)
+                        ]
+                    )
+                )
                 return true
             }
             return false
@@ -614,19 +844,19 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
         }
 
         isRetirementCheckScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        timing.schedule(after: 0.05) { [weak self] in
             self?.releaseRetiredCanvasesIfReady()
         }
     }
 
     private func scheduleHistoryAvailabilityRefresh() {
-        historyRefreshDeadline = Date().addingTimeInterval(2)
+        historyRefreshDeadline = timing.now.addingTimeInterval(2)
         guard !isHistoryRefreshScheduled else {
             return
         }
 
         isHistoryRefreshScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        timing.schedule { [weak self] in
             self?.refreshHistoryAvailability()
         }
     }
@@ -634,16 +864,23 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
     private func refreshHistoryAvailability() {
         isHistoryRefreshScheduled = false
         synchronizeCanvasState()
-        guard
-            !isToolInteractionActive,
-            drawingUndoManager.groupingLevel > 0,
-            Date() < historyRefreshDeadline
-        else {
+        guard !isToolInteractionActive, drawingUndoManager.groupingLevel > 0 else {
+            return
+        }
+        guard timing.now < historyRefreshDeadline else {
+            diagnostics.emit(
+                DiagnosticEvent(
+                    .canvasHistoryRefreshExpired,
+                    publicFields: [
+                        "grouping_level": String(drawingUndoManager.groupingLevel)
+                    ]
+                )
+            )
             return
         }
 
         isHistoryRefreshScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        timing.schedule(after: 0.05) { [weak self] in
             self?.refreshHistoryAvailability()
         }
     }
@@ -670,6 +907,70 @@ final class PencilCanvasController: NSObject, ObservableObject, PKToolPickerObse
             reportDrawingChangeIfNeeded()
         }
         schedulePendingReplacement()
+    }
+
+    private func emitStaleCallback(_ callback: String) {
+        diagnostics.emit(
+            DiagnosticEvent(
+                .canvasStaleCallback,
+                publicFields: ["callback": callback]
+            )
+        )
+    }
+
+    private func historyRejectionReason(canPerform: Bool) -> String? {
+        if isToolInteractionActive {
+            return "interaction-active"
+        }
+        if drawingUndoManager.groupingLevel > 0 {
+            return "group-open"
+        }
+        if !canPerform {
+            return "history-empty"
+        }
+        return nil
+    }
+
+    private var historyStateFields: [String: String] {
+        [
+            "can_redo": String(canRedo),
+            "can_undo": String(canUndo),
+            "grouping_level": String(drawingUndoManager.groupingLevel)
+        ]
+    }
+
+    private var drawingCoalescingReason: String {
+        if isToolInteractionActive {
+            return "interaction-active"
+        }
+        if drawingUndoManager.groupingLevel > 0 {
+            return "group-open"
+        }
+        if isApplyingDrawing {
+            return "programmatic-application"
+        }
+        return "unknown"
+    }
+
+    private var replacementDeferralReason: String {
+        if isToolInteractionActive {
+            return "interaction-active"
+        }
+        if drawingUndoManager.groupingLevel > 0 {
+            return "group-open"
+        }
+        return "unknown"
+    }
+
+    private func replacementKind(_ actionName: String) -> String {
+        switch actionName {
+        case "Clear Drawing":
+            "clear"
+        case "Import Drawing":
+            "import"
+        default:
+            "internal"
+        }
     }
 
     private func synchronizeToolbarSelection(with inkType: PKInkingTool.InkType) {
