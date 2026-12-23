@@ -122,7 +122,7 @@ final class NoteLibraryTests: XCTestCase {
 
     func testRenamingKeepsTheContents() throws {
         let work = try library.addFolder(named: "Work", to: .root)
-        let document = note("Plan")
+        let document = note("Plan", page: NotePage(markdown: "Call Ana"))
         let path = try library.addNote(document, to: work)
 
         let renamedNote = try library.rename(path, to: "Roadmap")
@@ -131,7 +131,7 @@ final class NoteLibraryTests: XCTestCase {
         XCTAssertEqual(renamedNote.string, "Work/Roadmap.markdrawnote")
         XCTAssertEqual(renamedFolder.string, "Office")
         let moved = try library.loadNote(at: LibraryPath(string: "Office/Roadmap.markdrawnote"))
-        XCTAssertEqual(moved.document.blocks, document.blocks)
+        XCTAssertEqual(moved.document.page, document.page)
         XCTAssertEqual(try library.contents().allNotes.count, 1)
     }
 
@@ -285,7 +285,7 @@ final class NoteLibraryTests: XCTestCase {
 
         XCTAssertEqual(adopted.origin, .migratedLegacy)
         let document = try library.loadNote(at: adopted.path).document
-        let drawing = try PKDrawing(data: XCTUnwrap(document.blocks.last?.drawingData))
+        let drawing = try PKDrawing(data: XCTUnwrap(document.page.ink?.drawingData))
         XCTAssertEqual(drawing.strokes.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: drawingURL.path))
     }
@@ -333,7 +333,7 @@ final class NoteLibraryTests: XCTestCase {
         directory.appendingPathComponent("Current.markdrawnote")
     }
 
-    private func note(_ title: String) -> NoteDocument {
-        makeStarterNote(title: title, now: Date(timeIntervalSince1970: 100))
+    private func note(_ title: String, page: NotePage = .empty) -> NoteDocument {
+        makeStarterNote(title: title, now: Date(timeIntervalSince1970: 100), page: page)
     }
 }

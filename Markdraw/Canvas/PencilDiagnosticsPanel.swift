@@ -169,6 +169,9 @@ struct PencilDiagnosticsState {
 struct PencilDiagnosticsPanel: View {
     let diagnostics: PencilDiagnosticsState
 
+    @Environment(\.preferredPencilDoubleTapAction) private var doubleTapAction
+    @Environment(\.preferredPencilSqueezeAction) private var squeezeAction
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -294,7 +297,9 @@ struct PencilDiagnosticsPanel: View {
             )
             DiagnosticRow(label: "Samples", value: diagnostics.sampleCount.formatted())
             DiagnosticRow(label: "Double-taps", value: diagnostics.doubleTapCount.formatted())
+            DiagnosticRow(label: "Double-tap setting", value: preferredActionLabel(doubleTapAction))
             DiagnosticRow(label: "Squeezes", value: diagnostics.squeezeCount.formatted())
+            DiagnosticRow(label: "Squeeze setting", value: preferredActionLabel(squeezeAction))
             DiagnosticRow(label: "Squeeze phase", value: diagnostics.squeezePhase)
         }
     }
@@ -335,6 +340,28 @@ private func touchPhaseLabel(_ rawValue: Int) -> String {
     case nil:
         "Unknown"
     @unknown default:
+        "Unknown"
+    }
+}
+
+/// What the user has chosen for one of the Pencil's gestures in Settings.
+private func preferredActionLabel(_ action: PencilPreferredAction) -> String {
+    switch action {
+    case .ignore:
+        "Off"
+    case .switchEraser:
+        "Eraser"
+    case .switchPrevious:
+        "Last tool"
+    case .showColorPalette:
+        "Colors"
+    case .showInkAttributes:
+        "Ink attributes"
+    case .showContextualPalette:
+        "Tool palette"
+    case .runSystemShortcut:
+        "Shortcut"
+    default:
         "Unknown"
     }
 }

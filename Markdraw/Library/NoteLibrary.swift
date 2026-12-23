@@ -48,7 +48,7 @@ struct NoteLibrary: Sendable {
                 title: noteTitle(stored: document.title, fileName: noteName(ofFile: path.name)),
                 createdAt: document.createdAt,
                 updatedAt: document.updatedAt,
-                blocks: document.blocks
+                page: document.page
             )
         )
     }

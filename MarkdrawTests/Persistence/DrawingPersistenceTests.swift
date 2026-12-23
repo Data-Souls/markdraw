@@ -105,32 +105,4 @@ final class DrawingPersistenceTests: XCTestCase {
     XCTAssertNil(capture.events.last?.publicFields["path"])
     XCTAssertFalse(diagnosticTrace(capture.events).contains(destination.path))
   }
-
-  func testSketchExportPreflightReportsDecodeFailureWithoutCallingDirectory() {
-    let capture = DiagnosticCapture()
-    defer { capture.attach(to: self) }
-    let invalidData = Data("not-a-drawing".utf8)
-    var resolvedDirectory = false
-
-    XCTAssertThrowsError(
-      try prepareSketchExport(
-        data: invalidData,
-        diagnostics: capture.sink,
-        now: { Date(timeIntervalSince1970: 10) },
-        directory: {
-          resolvedDirectory = true
-          return FileManager.default.temporaryDirectory
-        }
-      )
-    )
-
-    XCTAssertFalse(resolvedDirectory)
-    XCTAssertEqual(capture.events.map(\.code), [.exportFailed])
-    XCTAssertEqual(capture.events.last?.publicFields["stage"], "preflight")
-    XCTAssertEqual(capture.events.last?.publicFields["byte_count"], String(invalidData.count))
-    XCTAssertNotNil(capture.events.last?.error)
-    let descriptor = diagnosticDescriptor(for: capture.events[0])
-    XCTAssertTrue(descriptor.publicSummary.contains("stage=preflight"))
-    XCTAssertFalse(diagnosticTrace(capture.events).contains("not-a-drawing"))
-  }
 }

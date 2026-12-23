@@ -178,7 +178,7 @@ final class NoteSessionTests: XCTestCase {
         XCTAssertEqual(session.statusMessage, "Autosaved")
     }
 
-    func testReducerFailureAndNoopProduceDistinctEvents() {
+    func testReducerFailureAndNoopProduceDistinctEvents() throws {
         let capture = DiagnosticCapture()
         defer { capture.attach(to: self) }
         let sleeper = ManualTestSleeper()
@@ -191,12 +191,14 @@ final class NoteSessionTests: XCTestCase {
             }
         )
 
-        session.moveBlock(id: session.document.blocks[0].id, direction: .up)
-        session.deleteBlock(id: UUID())
+        session.updatePage(session.document.page)
+        XCTAssertThrowsError(try session.appendDrawing(Data([0, 1, 2])))
 
-        XCTAssertTrue(capture.events.map(\.code).contains(.noteMutationNoop))
-        XCTAssertTrue(capture.events.map(\.code).contains(.noteMutationFailed))
-        XCTAssertTrue(session.statusMessage?.contains("Update failed") == true)
+        XCTAssertEqual(capture.events.map(\.code), [.noteLoaded, .noteMutationNoop, .noteMutationFailed])
+        XCTAssertEqual(capture.events[1].publicFields["action"], "update-page")
+        XCTAssertEqual(capture.events[2].publicFields["action"], "append-drawing")
+        XCTAssertEqual(session.document.page, .empty)
+        XCTAssertEqual(session.revision, 0)
     }
 
     func testSaveReportsStaleDispositionWithoutTreatingItAsFailure() async {
@@ -352,7 +354,7 @@ private func makeBootstrap(
     diagnostics _: DiagnosticsSink,
     save: @escaping NoteArchiveSaveOperation
 ) -> NoteSessionBootstrap {
-    let archive = makeStarterNoteArchive(now: Date(timeIntervalSince1970: 100))
+    let archive = NoteArchive(document: makeStarterNote(now: Date(timeIntervalSince1970: 100)))
     return NoteSessionBootstrap(
         result: NoteLoadResult(archive: archive, origin: .created),
         save: save

@@ -207,11 +207,15 @@ final class NoteWorkspace: ObservableObject {
             let fileImport = try NoteFileImport(readingFrom: url, diagnostics: diagnostics)
             switch (fileImport.file, openNote?.session) {
             case let (.drawing(drawingData), session?):
-                try session.appendSketch(drawingData: drawingData)
-                session.report("Drawing appended as a sketch block")
-                diagnostics.emit(fileImport.completedEvent(action: "append-sketch"))
+                try session.appendDrawing(drawingData)
+                session.report("Drawing added to this page")
+                diagnostics.emit(fileImport.completedEvent(action: "append-drawing"))
             case let (.drawing(drawingData), nil):
-                if await addNote(makeStarterNote(title: "", sketchDrawingData: drawingData)) {
+                let note = try reduceNote(
+                    makeStarterNote(title: ""),
+                    action: .appendDrawing(drawingData, updatedAt: Date())
+                )
+                if await addNote(note) {
                     diagnostics.emit(fileImport.completedEvent(action: "add-note"))
                 }
             case let (.note(document), _):

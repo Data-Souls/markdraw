@@ -26,17 +26,20 @@ final class NoteArchivePersistenceTests: XCTestCase {
         directory = nil
     }
 
-    func testMixedArchiveRoundTripsAsBinaryPropertyList() throws {
+    func testTextAndInkRoundTripAsABinaryPropertyList() throws {
         let archive = NoteArchive(
             document: NoteDocument(
                 id: UUID(),
                 title: "Mixed",
                 createdAt: Date(timeIntervalSince1970: 10),
                 updatedAt: Date(timeIntervalSince1970: 20),
-                blocks: [
-                    .markdown(id: UUID(), source: "# Heading"),
-                    .sketch(id: UUID(), drawingData: PKDrawing().dataRepresentation()),
-                ]
+                page: NotePage(
+                    markdown: "# Heading",
+                    ink: NoteInk(
+                        drawingData: makeTestDrawing().dataRepresentation(),
+                        anchors: [InkAnchor(offset: 2, lineTop: 112)]
+                    )
+                )
             )
         )
 
@@ -47,60 +50,37 @@ final class NoteArchivePersistenceTests: XCTestCase {
         XCTAssertEqual(restored, archive)
     }
 
-    func testUnsupportedVersionIsRejected() {
-        let archive = NoteArchive(version: 2, document: makeStarterNote())
+    func testUnsupportedVersionIsRejected() throws {
+        let archive = NoteArchive(version: 3, document: makeStarterNote())
+        let expectedError = NoteArchiveValidationError.unsupportedVersion(expected: 2, received: 3)
 
         XCTAssertThrowsError(try encodeNoteArchive(archive)) { error in
-            XCTAssertEqual(
-                error as? NoteArchiveValidationError,
-                .unsupportedVersion(expected: 1, received: 2)
-            )
+            XCTAssertEqual(error as? NoteArchiveValidationError, expectedError)
         }
-    }
-
-    func testDuplicateBlockIdentifiersAreRejected() {
-        let duplicateID = UUID()
-        let document = NoteDocument(
-            id: UUID(),
-            title: "Duplicate",
-            createdAt: Date(),
-            updatedAt: Date(),
-            blocks: [
-                .markdown(id: duplicateID, source: "One"),
-                .sketch(id: duplicateID, drawingData: PKDrawing().dataRepresentation()),
-            ]
+        // A later version may keep its notes in a completely different way.
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: ["version": 3, "pages": []] as [String: Any],
+            format: .binary,
+            options: 0
         )
-
-        XCTAssertThrowsError(try validateNoteDocument(document)) { error in
-            XCTAssertEqual(
-                error as? NoteArchiveValidationError,
-                .duplicateBlockIdentifier(duplicateID)
-            )
+        XCTAssertThrowsError(try decodeNoteArchive(data)) { error in
+            XCTAssertEqual(error as? NoteArchiveValidationError, expectedError)
         }
     }
 
     func testInvalidPencilKitDataIsRejected() {
-        let blockID = UUID()
-        let document = NoteDocument(
-            id: UUID(),
-            title: "Invalid",
-            createdAt: Date(),
-            updatedAt: Date(),
-            blocks: [.sketch(id: blockID, drawingData: Data([0, 1, 2]))]
-        )
+        let ink = NoteInk(drawingData: Data([0, 1, 2]), anchors: [.page])
+        let document = makeStarterNote(page: NotePage(markdown: "Text", ink: ink))
 
         XCTAssertThrowsError(try validateNoteDocument(document)) { error in
-            XCTAssertEqual(
-                error as? NoteArchiveValidationError,
-                .invalidDrawingData(blockID)
-            )
+            XCTAssertEqual(error as? NoteArchiveValidationError, .invalidDrawingData)
         }
     }
 
     func testMissingArchiveMigratesValidLegacyDrawingAndLeavesItUntouched() throws {
         let noteURL = directory.appendingPathComponent("Current.markdrawnote")
         let legacyURL = directory.appendingPathComponent("Current.markdraw")
-        let legacyData = PKDrawing().dataRepresentation()
+        let legacyData = makeTestDrawing().dataRepresentation()
         try legacyData.write(to: legacyURL)
 
         let result = try loadOrCreateNoteArchive(
@@ -112,11 +92,13 @@ final class NoteArchivePersistenceTests: XCTestCase {
 
         XCTAssertEqual(result.origin, .migratedLegacy)
         let migratedDrawing = try PKDrawing(
-            data: XCTUnwrap(result.archive.document.blocks[1].drawingData)
+            data: XCTUnwrap(result.archive.document.page.ink?.drawingData)
         )
         let legacyDrawing = try PKDrawing(data: legacyData)
         XCTAssertEqual(migratedDrawing.strokes.count, legacyDrawing.strokes.count)
-        XCTAssertEqual(migratedDrawing.bounds, legacyDrawing.bounds)
+        XCTAssertEqual(migratedDrawing.bounds.width, legacyDrawing.bounds.width, accuracy: 1)
+        XCTAssertEqual(migratedDrawing.bounds.height, legacyDrawing.bounds.height, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(migratedDrawing.bounds.minY, PageMetrics.textTop)
         XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
         XCTAssertEqual(try loadNoteArchive(from: noteURL), result.archive)
         XCTAssertEqual(diagnostics.events.map(\.code), [.legacyDrawingMigrated])
@@ -135,9 +117,7 @@ final class NoteArchivePersistenceTests: XCTestCase {
 
         XCTAssertEqual(result.origin, .created)
         XCTAssertEqual(result.archive.document.title, "Untitled Note")
-        XCTAssertNoThrow(
-            try PKDrawing(data: XCTUnwrap(result.archive.document.blocks[1].drawingData))
-        )
+        XCTAssertEqual(result.archive.document.page, .empty)
         XCTAssertEqual(
             diagnostics.events.map(\.code),
             [.legacyDrawingRejected, .archiveCreated]
@@ -253,7 +233,7 @@ final class NoteArchivePersistenceTests: XCTestCase {
                 title: "  Product / Ideas?  ",
                 createdAt: Date(),
                 updatedAt: Date(),
-                blocks: [.markdown(id: UUID(), source: "Text")]
+                page: NotePage(markdown: "Text")
             )
         )
 
@@ -357,7 +337,7 @@ final class NoteArchivePersistenceTests: XCTestCase {
             title: title,
             createdAt: starter.createdAt,
             updatedAt: starter.updatedAt,
-            blocks: starter.blocks
+            page: starter.page
         )
     }
 }

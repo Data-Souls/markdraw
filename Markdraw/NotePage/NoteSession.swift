@@ -1,13 +1,11 @@
 import Combine
 import Foundation
-import PencilKit
 
 enum NoteSaveTrigger: String, Equatable, Sendable {
     case manual
     case autosave
     case background
     case noteImport = "note-import"
-    case sketch
 }
 
 enum NoteSessionSaveOutcome: Equatable, Sendable {
@@ -109,57 +107,22 @@ final class NoteSession: ObservableObject {
         apply(.rename(title: title, updatedAt: now()))
     }
 
-    func updateMarkdown(id: UUID, source: String) {
-        apply(.updateMarkdown(id: id, source: source, updatedAt: now()))
+    func updatePage(_ page: NotePage) {
+        apply(.updatePage(page, updatedAt: now()))
     }
 
-    func updateSketch(id: UUID, drawingData: Data) throws {
-        try validateDrawingData(drawingData, action: "update-sketch", id: id)
-        try applyThrowing(.updateSketch(id: id, drawingData: drawingData, updatedAt: now()))
+    /// Adds a drawing below everything on the page.
+    func appendDrawing(_ drawingData: Data) throws {
+        try applyThrowing(.appendDrawing(drawingData, updatedAt: now()))
     }
 
-    func addMarkdown() {
-        apply(.addMarkdown(id: UUID(), source: "", updatedAt: now()))
+    /// Adds an imported note's page below everything on this one.
+    func append(_ importedDocument: NoteDocument) throws {
+        try applyThrowing(.appendPage(importedDocument.page, updatedAt: now()))
     }
 
-    func addSketch() {
-        apply(
-            .addSketch(
-                id: UUID(),
-                drawingData: PKDrawing().dataRepresentation(),
-                updatedAt: now()
-            )
-        )
-    }
-
-    func appendSketch(drawingData: Data) throws {
-        try validateDrawingData(drawingData, action: "add-sketch", id: nil)
-        try applyThrowing(
-            .addSketch(id: UUID(), drawingData: drawingData, updatedAt: now())
-        )
-    }
-
-    func deleteBlock(id: UUID) {
-        apply(.deleteBlock(id: id, updatedAt: now()))
-    }
-
-    func moveBlock(id: UUID, direction: NoteMoveDirection) {
-        apply(.moveBlock(id: id, direction: direction, updatedAt: now()))
-    }
-
-    func replace(with importedDocument: NoteDocument) {
-        apply(.replace(document: importedDocument, updatedAt: now()))
-    }
-
-    func append(_ importedDocument: NoteDocument) {
-        let identifiers = importedDocument.blocks.map { _ in UUID() }
-        apply(
-            .append(
-                document: importedDocument,
-                regeneratedBlockIDs: identifiers,
-                updatedAt: now()
-            )
-        )
+    func replace(with importedDocument: NoteDocument) throws {
+        try applyThrowing(.replace(document: importedDocument, updatedAt: now()))
     }
 
     @discardableResult
@@ -220,26 +183,6 @@ final class NoteSession: ObservableObject {
         }
     }
 
-    private func validateDrawingData(
-        _ data: Data,
-        action: String,
-        id: UUID?
-    ) throws {
-        do {
-            _ = try PKDrawing(data: data)
-        } catch {
-            diagnostics.emit(
-                DiagnosticEvent(
-                    .noteMutationFailed,
-                    publicFields: ["action": action],
-                    privateHashFields: id.map { ["block_id": $0.uuidString] } ?? [:],
-                    error: DiagnosticErrorSnapshot(error)
-                )
-            )
-            throw error
-        }
-    }
-
     private func applyThrowing(_ action: NoteAction) throws {
         let updatedDocument: NoteDocument
         do {
@@ -249,7 +192,6 @@ final class NoteSession: ObservableObject {
                 DiagnosticEvent(
                     .noteMutationFailed,
                     publicFields: ["action": diagnosticName(action)],
-                    privateHashFields: diagnosticIdentifier(action),
                     error: DiagnosticErrorSnapshot(error)
                 )
             )
@@ -263,8 +205,7 @@ final class NoteSession: ObservableObject {
                     publicFields: [
                         "action": diagnosticName(action),
                         "revision": String(revision),
-                    ],
-                    privateHashFields: diagnosticIdentifier(action)
+                    ]
                 )
             )
             return
@@ -279,8 +220,7 @@ final class NoteSession: ObservableObject {
                     document,
                     action: diagnosticName(action),
                     revision: revision
-                ),
-                privateHashFields: diagnosticIdentifier(action)
+                )
             )
         )
         scheduleAutosave()
@@ -451,36 +391,14 @@ private func diagnosticName(_ action: NoteAction) -> String {
     switch action {
     case .rename:
         "rename"
-    case .updateMarkdown:
-        "update-markdown"
-    case .updateSketch:
-        "update-sketch"
-    case .addMarkdown:
-        "add-markdown"
-    case .addSketch:
-        "add-sketch"
-    case .deleteBlock:
-        "delete-block"
-    case .moveBlock:
-        "move-block"
+    case .updatePage:
+        "update-page"
+    case .appendDrawing:
+        "append-drawing"
+    case .appendPage:
+        "append-page"
     case .replace:
         "replace"
-    case .append:
-        "append"
-    }
-}
-
-private func diagnosticIdentifier(_ action: NoteAction) -> [String: String] {
-    switch action {
-    case let .updateMarkdown(id, _, _),
-         let .updateSketch(id, _, _),
-         let .addMarkdown(id, _, _),
-         let .addSketch(id, _, _),
-         let .deleteBlock(id, _),
-         let .moveBlock(id, _, _):
-        ["block_id": id.uuidString]
-    case .rename, .replace, .append:
-        [:]
     }
 }
 
@@ -490,10 +408,7 @@ private func noteFields(
     action: String? = nil,
     revision: UInt64? = nil
 ) -> [String: String] {
-    var fields = [
-        "block_count": String(document.blocks.count),
-        "sketch_count": String(document.blocks.lazy.compactMap(\.drawingData).count),
-    ]
+    var fields = notePageFields(document.page)
     if let origin {
         fields["origin"] = origin
     }

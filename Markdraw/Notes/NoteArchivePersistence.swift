@@ -11,8 +11,7 @@ extension UTType {
 
 enum NoteArchiveValidationError: Error, Equatable, Sendable {
     case unsupportedVersion(expected: Int, received: Int)
-    case duplicateBlockIdentifier(UUID)
-    case invalidDrawingData(UUID)
+    case invalidDrawingData
 }
 
 enum NoteLoadOrigin: Equatable, Sendable {
@@ -125,20 +124,13 @@ let legacyNoteStorageURL = URL.applicationSupportDirectory
     .appendingPathComponent("Current.markdrawnote")
 
 func validateNoteDocument(_ document: NoteDocument) throws {
-    var identifiers = Set<UUID>()
-
-    for block in document.blocks {
-        guard identifiers.insert(block.id).inserted else {
-            throw NoteArchiveValidationError.duplicateBlockIdentifier(block.id)
-        }
-
-        if let drawingData = block.drawingData {
-            do {
-                _ = try PKDrawing(data: drawingData)
-            } catch {
-                throw NoteArchiveValidationError.invalidDrawingData(block.id)
-            }
-        }
+    guard let ink = document.page.ink else {
+        return
+    }
+    do {
+        _ = try PKDrawing(data: ink.drawingData)
+    } catch {
+        throw NoteArchiveValidationError.invalidDrawingData
     }
 }
 
@@ -159,10 +151,27 @@ func encodeNoteArchive(_ archive: NoteArchive) throws -> Data {
     return try encoder.encode(archive)
 }
 
+/// Reads a note of any version. The file itself stays as it is until the note is saved again.
 func decodeNoteArchive(_ data: Data) throws -> NoteArchive {
-    let archive = try PropertyListDecoder().decode(NoteArchive.self, from: data)
-    try validateNoteArchive(archive)
+    let decoder = PropertyListDecoder()
+    let version = try decoder.decode(NoteArchiveHeader.self, from: data).version
+    guard version != NoteArchiveVersion1.version else {
+        return try decoder.decode(NoteArchiveVersion1.self, from: data).upgraded()
+    }
+    guard version == NoteArchive.currentVersion else {
+        throw NoteArchiveValidationError.unsupportedVersion(
+            expected: NoteArchive.currentVersion,
+            received: version
+        )
+    }
+
+    let archive = try decoder.decode(NoteArchive.self, from: data)
+    try validateNoteDocument(archive.document)
     return archive
+}
+
+private struct NoteArchiveHeader: Decodable {
+    let version: Int
 }
 
 func loadNoteArchive(from url: URL) throws -> NoteArchive {
@@ -221,8 +230,6 @@ func loadOrCreateNoteArchive(
     legacyDrawingURL: URL? = nil,
     now: Date = Date(),
     noteID: UUID = UUID(),
-    markdownBlockID: UUID = UUID(),
-    sketchBlockID: UUID = UUID(),
     recoveryID: UUID = UUID(),
     fileManager: FileManager = .default,
     diagnostics: DiagnosticsSink = .disabled
@@ -266,12 +273,7 @@ func loadOrCreateNoteArchive(
                     recoveryID: recoveryID,
                     fileManager: fileManager
                 )
-                let archive = makeStarterNoteArchive(
-                    now: now,
-                    noteID: noteID,
-                    markdownBlockID: markdownBlockID,
-                    sketchBlockID: sketchBlockID
-                )
+                let archive = NoteArchive(document: makeStarterNote(now: now, noteID: noteID))
                 try saveNoteArchive(archive, to: url, fileManager: fileManager)
                 diagnostics.emit(
                     DiagnosticEvent(
@@ -296,17 +298,17 @@ func loadOrCreateNoteArchive(
         }
     }
 
-    let migratedDrawingData = loadLegacyDrawingData(
+    let migratedDrawing = loadLegacyDrawing(
         from: legacyDrawingURL,
         fileManager: fileManager,
         diagnostics: diagnostics
     )
-    let archive = makeStarterNoteArchive(
-        now: now,
-        noteID: noteID,
-        markdownBlockID: markdownBlockID,
-        sketchBlockID: sketchBlockID,
-        sketchDrawingData: migratedDrawingData ?? PKDrawing().dataRepresentation()
+    var builder = NotePageBuilder()
+    if let migratedDrawing {
+        builder.append(migratedDrawing)
+    }
+    let archive = NoteArchive(
+        document: makeStarterNote(now: now, noteID: noteID, page: builder.page)
     )
     do {
         try saveNoteArchive(archive, to: url, fileManager: fileManager)
@@ -321,7 +323,7 @@ func loadOrCreateNoteArchive(
         throw error
     }
 
-    if migratedDrawingData != nil {
+    if migratedDrawing != nil {
         diagnostics.emit(
             DiagnosticEvent(
                 .legacyDrawingMigrated,
@@ -339,23 +341,21 @@ func loadOrCreateNoteArchive(
 
     return NoteLoadResult(
         archive: archive,
-        origin: migratedDrawingData == nil ? .created : .migratedLegacy
+        origin: migratedDrawing == nil ? .created : .migratedLegacy
     )
 }
 
-private func loadLegacyDrawingData(
+private func loadLegacyDrawing(
     from url: URL?,
     fileManager: FileManager,
     diagnostics: DiagnosticsSink
-) -> Data? {
+) -> PKDrawing? {
     guard let url, fileManager.fileExists(atPath: url.path) else {
         return nil
     }
 
     do {
-        let data = try Data(contentsOf: url)
-        _ = try PKDrawing(data: data)
-        return data
+        return try PKDrawing(data: Data(contentsOf: url))
     } catch {
         diagnostics.emit(
             DiagnosticEvent(
@@ -372,11 +372,8 @@ private func noteArchiveFields(
     revision: UInt64? = nil,
     byteCount: Int? = nil
 ) -> [String: String] {
-    var fields = [
-        "block_count": String(archive.document.blocks.count),
-        "sketch_count": String(archive.document.blocks.lazy.compactMap(\.drawingData).count),
-        "version": String(archive.version),
-    ]
+    var fields = notePageFields(archive.document.page)
+    fields["version"] = String(archive.version)
     if let revision {
         fields["revision"] = String(revision)
     }
@@ -384,4 +381,12 @@ private func noteArchiveFields(
         fields["byte_count"] = String(byteCount)
     }
     return fields
+}
+
+/// How much is on a page, without saying what.
+func notePageFields(_ page: NotePage) -> [String: String] {
+    [
+        "character_count": String(page.markdown.utf16.count),
+        "stroke_count": String(page.ink?.anchors.count ?? 0),
+    ]
 }

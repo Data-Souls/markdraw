@@ -68,7 +68,7 @@ struct NoteFileImport: Sendable {
         switch file {
         case let .note(document):
             fields["kind"] = "note"
-            fields["block_count"] = String(document.blocks.count)
+            fields.merge(notePageFields(document.page)) { current, _ in current }
         case .drawing:
             fields["kind"] = "drawing"
         }

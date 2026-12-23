@@ -253,7 +253,7 @@ final class NoteWorkspaceTests: XCTestCase {
 
         XCTAssertEqual(workspace.openNote?.path, first)
         XCTAssertEqual(workspace.selection, first)
-        XCTAssertEqual(workspace.openNote?.session.document.blocks.first?.markdownSource, "Not on disk yet")
+        XCTAssertEqual(workspace.openNote?.session.document.page.markdown, "Not on disk yet")
         XCTAssertNotNil(workspace.problem)
 
         try setLibraryIsWritable(true)
@@ -469,7 +469,7 @@ final class NoteWorkspaceTests: XCTestCase {
         let trashed = try loadNoteArchive(
             from: directory.appendingPathComponent("Trashed Plan.markdrawnote")
         )
-        XCTAssertEqual(trashed.document.blocks.first?.markdownSource, "Written just before deleting")
+        XCTAssertEqual(trashed.document.page.markdown, "Written just before deleting")
     }
 
     func testDeletingAFolderClosesTheNoteInsideIt() async throws {
@@ -564,7 +564,7 @@ final class NoteWorkspaceTests: XCTestCase {
 
         await workspace.openFile(at: url)
 
-        XCTAssertEqual(session.document.blocks.count, 3)
+        XCTAssertEqual(session.document.page.ink?.anchors.count, 1)
         XCTAssertEqual(workspace.contents.allNotes.count, 1)
     }
 
@@ -577,7 +577,7 @@ final class NoteWorkspaceTests: XCTestCase {
         await workspace.openFile(at: url)
 
         XCTAssertNil(workspace.problem)
-        XCTAssertEqual(session.document.blocks.count, 3)
+        XCTAssertEqual(session.document.page.ink?.anchors.count, 1)
     }
 
     func testADrawingBecomesANoteWhenNothingIsOpen() async throws {
@@ -588,8 +588,8 @@ final class NoteWorkspaceTests: XCTestCase {
 
         await workspace.openFile(at: url)
 
-        let drawingData = try XCTUnwrap(workspace.openNote?.session.document.blocks.last?.drawingData)
-        XCTAssertEqual(try PKDrawing(data: drawingData).strokes.count, 1)
+        let ink = try XCTUnwrap(workspace.openNote?.session.document.page.ink)
+        XCTAssertEqual(try PKDrawing(data: ink.drawingData).strokes.count, 1)
     }
 
     func testAFileThatCannotBeReadIsReported() async throws {
@@ -655,11 +655,11 @@ final class NoteWorkspaceTests: XCTestCase {
 
     private func type(_ text: String, in workspace: NoteWorkspace) throws {
         let session = try XCTUnwrap(workspace.openNote?.session)
-        session.updateMarkdown(id: try XCTUnwrap(session.document.blocks.first?.id), source: text)
+        session.updatePage(NotePage(markdown: text))
     }
 
-    private func text(at path: LibraryPath) throws -> String? {
-        try library.loadNote(at: path).document.blocks.first?.markdownSource
+    private func text(at path: LibraryPath) throws -> String {
+        try library.loadNote(at: path).document.page.markdown
     }
 
     /// Changes whenever a file is written again, because saving replaces the file.

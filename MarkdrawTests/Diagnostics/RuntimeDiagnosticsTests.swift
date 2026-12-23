@@ -58,9 +58,8 @@ final class RuntimeDiagnosticsTests: XCTestCase {
             ([.importStarted, .importSecurityScope, .exportStarted], .fileTransfer, .info),
             ([.importCompleted, .exportCompleted], .fileTransfer, .notice),
             ([.importFailed, .exportFailed], .fileTransfer, .error),
-            ([.canvasConnected, .canvasDisconnected, .canvasToolChanged, .canvasInputPolicyChanged, .canvasToolPickerChanged, .canvasInteractionStarted, .canvasInteractionFinished, .canvasDrawingPublished, .canvasUndoPerformed, .canvasRedoPerformed, .canvasReplacementRequested, .canvasReplacementApplied, .canvasRetired, .canvasRetirementReleased], .canvas, .info),
-            ([.canvasStaleCallback, .canvasDrawingCoalesced, .canvasUndoRejected, .canvasRedoRejected, .canvasReplacementNoop, .canvasReplacementDeferred], .canvas, .debug),
-            ([.canvasReplacementExpired, .canvasRetirementForced, .canvasHistoryRefreshExpired], .canvas, .fault),
+            ([.canvasToolChanged, .canvasInputPolicyChanged, .canvasToolPickerChanged, .canvasInteractionStarted, .canvasInteractionFinished, .canvasUndoPerformed, .canvasRedoPerformed], .canvas, .info),
+            ([.canvasUndoRejected, .canvasRedoRejected], .canvas, .debug),
             ([.pencilInteractionSummary, .pencilDoubleTap, .pencilSqueeze], .pencil, .info),
             ([.pencilHoverTransition, .pencilSample, .pencilHoverSample], .pencil, .debug),
             ([.pencilDrawingDecodeFailed], .pencil, .error),
@@ -93,25 +92,11 @@ final class RuntimeDiagnosticsTests: XCTestCase {
             .autosaveScheduled: "autosave.scheduled",
             .backgroundSaveCompleted: "scene.save.completed",
             .backgroundSaveRequested: "scene.save.requested",
-            .canvasConnected: "canvas.connected",
-            .canvasDisconnected: "canvas.disconnected",
-            .canvasDrawingCoalesced: "canvas.drawing.coalesced",
-            .canvasDrawingPublished: "canvas.drawing.published",
-            .canvasHistoryRefreshExpired: "canvas.history-refresh.expired",
             .canvasInputPolicyChanged: "canvas.input-policy.changed",
             .canvasInteractionFinished: "canvas.interaction.finished",
             .canvasInteractionStarted: "canvas.interaction.started",
             .canvasRedoPerformed: "canvas.redo.performed",
             .canvasRedoRejected: "canvas.redo.rejected",
-            .canvasReplacementApplied: "canvas.replacement.applied",
-            .canvasReplacementDeferred: "canvas.replacement.deferred",
-            .canvasReplacementExpired: "canvas.replacement.expired",
-            .canvasReplacementNoop: "canvas.replacement.noop",
-            .canvasReplacementRequested: "canvas.replacement.requested",
-            .canvasRetired: "canvas.retired",
-            .canvasRetirementForced: "canvas.retirement.forced",
-            .canvasRetirementReleased: "canvas.retirement.released",
-            .canvasStaleCallback: "canvas.stale-callback",
             .canvasToolChanged: "canvas.tool.changed",
             .canvasToolPickerChanged: "canvas.tool-picker.changed",
             .canvasUndoPerformed: "canvas.undo.performed",
@@ -202,19 +187,21 @@ final class RuntimeDiagnosticsTests: XCTestCase {
             for: DiagnosticEvent(
                 .importCompleted,
                 publicFields: [
+                    "action": "append-page",
                     "byte_count": "128",
+                    "character_count": "64",
                     "duration_ms": "12.5000",
-                    "kind": "drawing",
-                    "mode": "replace",
+                    "kind": "note",
                     "origin": "starter-fallback",
                 ]
             )
         )
 
+        XCTAssertTrue(descriptor.publicSummary.contains("action=append-page"))
         XCTAssertTrue(descriptor.publicSummary.contains("byte_count=128"))
+        XCTAssertTrue(descriptor.publicSummary.contains("character_count=64"))
         XCTAssertTrue(descriptor.publicSummary.contains("duration_ms=12.5000"))
-        XCTAssertTrue(descriptor.publicSummary.contains("kind=drawing"))
-        XCTAssertTrue(descriptor.publicSummary.contains("mode=replace"))
+        XCTAssertTrue(descriptor.publicSummary.contains("kind=note"))
         XCTAssertTrue(descriptor.publicSummary.contains("origin=starter-fallback"))
         XCTAssertTrue(descriptor.privateSummary.isEmpty)
     }
@@ -227,7 +214,7 @@ final class RuntimeDiagnosticsTests: XCTestCase {
             let target = index.isMultiple(of: 2) ? first.sink : second.sink
             target.emit(
                 DiagnosticEvent(
-                    index.isMultiple(of: 2) ? .noteMutationApplied : .canvasDrawingPublished,
+                    index.isMultiple(of: 2) ? .noteMutationApplied : .canvasInteractionFinished,
                     publicFields: ["iteration": String(index)]
                 )
             )
@@ -236,7 +223,7 @@ final class RuntimeDiagnosticsTests: XCTestCase {
         XCTAssertEqual(first.events.count, 100)
         XCTAssertEqual(second.events.count, 100)
         XCTAssertTrue(first.events.allSatisfy { $0.code == .noteMutationApplied })
-        XCTAssertTrue(second.events.allSatisfy { $0.code == .canvasDrawingPublished })
+        XCTAssertTrue(second.events.allSatisfy { $0.code == .canvasInteractionFinished })
     }
 
     func testPersistenceManifestOmitsFileNamesAndAbsoluteLocations() throws {

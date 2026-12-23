@@ -32,6 +32,16 @@ final class NoteFileImportTests: XCTestCase {
         XCTAssertEqual(diagnostics.events.last?.publicFields["action"], "validated")
     }
 
+    func testReadsANoteThatConsistsOfBlocks() throws {
+        let fileImport = try NoteFileImport(readingFrom: version1NoteURL, diagnostics: diagnostics.sink)
+
+        guard case let .note(document) = fileImport.file else {
+            return XCTFail("Expected a note")
+        }
+        XCTAssertEqual(document.title, "Old trip plan")
+        XCTAssertEqual(diagnostics.events.last?.publicFields["stroke_count"], "6")
+    }
+
     func testReadsADrawing() throws {
         let data = makeTestDrawing().dataRepresentation()
         let url = directory.appendingPathComponent("Map.MARKDRAW")

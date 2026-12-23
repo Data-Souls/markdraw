@@ -70,29 +70,15 @@ enum DiagnosticCode: String, CaseIterable, Sendable {
     case exportStarted = "export.started"
     case exportCompleted = "export.completed"
     case exportFailed = "export.failed"
-    case canvasConnected = "canvas.connected"
-    case canvasDisconnected = "canvas.disconnected"
-    case canvasStaleCallback = "canvas.stale-callback"
     case canvasToolChanged = "canvas.tool.changed"
     case canvasInputPolicyChanged = "canvas.input-policy.changed"
     case canvasToolPickerChanged = "canvas.tool-picker.changed"
     case canvasInteractionStarted = "canvas.interaction.started"
     case canvasInteractionFinished = "canvas.interaction.finished"
-    case canvasDrawingPublished = "canvas.drawing.published"
-    case canvasDrawingCoalesced = "canvas.drawing.coalesced"
     case canvasUndoPerformed = "canvas.undo.performed"
     case canvasUndoRejected = "canvas.undo.rejected"
     case canvasRedoPerformed = "canvas.redo.performed"
     case canvasRedoRejected = "canvas.redo.rejected"
-    case canvasReplacementRequested = "canvas.replacement.requested"
-    case canvasReplacementNoop = "canvas.replacement.noop"
-    case canvasReplacementDeferred = "canvas.replacement.deferred"
-    case canvasReplacementApplied = "canvas.replacement.applied"
-    case canvasReplacementExpired = "canvas.replacement.expired"
-    case canvasRetired = "canvas.retired"
-    case canvasRetirementReleased = "canvas.retirement.released"
-    case canvasRetirementForced = "canvas.retirement.forced"
-    case canvasHistoryRefreshExpired = "canvas.history-refresh.expired"
     case pencilInteractionSummary = "pencil.interaction.summary"
     case pencilHoverTransition = "pencil.hover.transition"
     case pencilDoubleTap = "pencil.double-tap"
@@ -311,17 +297,12 @@ private func diagnosticMetadata(
         return (.fileTransfer, .notice)
     case .importFailed, .exportFailed:
         return (.fileTransfer, .error)
-    case .canvasConnected, .canvasDisconnected, .canvasToolChanged,
-         .canvasInputPolicyChanged, .canvasToolPickerChanged, .canvasInteractionStarted,
-         .canvasInteractionFinished, .canvasDrawingPublished, .canvasUndoPerformed,
-         .canvasRedoPerformed, .canvasReplacementRequested, .canvasReplacementApplied,
-         .canvasRetired, .canvasRetirementReleased:
+    case .canvasToolChanged, .canvasInputPolicyChanged, .canvasToolPickerChanged,
+         .canvasInteractionStarted, .canvasInteractionFinished, .canvasUndoPerformed,
+         .canvasRedoPerformed:
         return (.canvas, .info)
-    case .canvasStaleCallback, .canvasDrawingCoalesced, .canvasUndoRejected,
-         .canvasRedoRejected, .canvasReplacementNoop, .canvasReplacementDeferred:
+    case .canvasUndoRejected, .canvasRedoRejected:
         return (.canvas, .debug)
-    case .canvasReplacementExpired, .canvasRetirementForced, .canvasHistoryRefreshExpired:
-        return (.canvas, .fault)
     case .pencilInteractionSummary, .pencilDoubleTap, .pencilSqueeze:
         return (.pencil, .info)
     case .pencilHoverTransition, .pencilSample, .pencilHoverSample:
@@ -403,26 +384,23 @@ private let diagnosticBooleanKeys: Set<String> = [
     "can_undo",
     "has_pose",
     "pencil_samples",
-    "replaced",
     "ui_testing",
     "visible",
 ]
 
 private let diagnosticIntegerKeys: Set<String> = [
     "action_raw",
-    "block_count",
     "byte_count",
+    "character_count",
     "delay_ms",
     "drawing_byte_count",
     "folder_count",
-    "grouping_level",
     "invalid_sample_count",
     "latest_seen_revision",
     "note_count",
     "png_byte_count",
     "revision",
     "sample_count",
-    "sketch_count",
     "stroke_count",
 ]
 
@@ -450,22 +428,19 @@ private let diagnosticNumberKeys: Set<String> = [
 
 private let diagnosticCategoricalValues: [String: Set<String>] = [
     "action": [
-        "add-folder", "add-markdown", "add-note", "add-sketch", "adopt-note", "append",
-        "append-blocks", "append-sketch", "delete", "delete-block", "list", "move",
-        "move-block", "open", "rename", "replace", "replace-note", "update-markdown",
-        "update-sketch", "validated", "validated-fallback-type",
+        "add-folder", "add-note", "adopt-note", "append-drawing", "append-page", "delete",
+        "list", "move", "open", "rename", "replace", "replace-note", "update-page",
+        "validated", "validated-fallback-type",
     ],
-    "callback": ["disconnect", "drawing-change", "interaction-finish", "interaction-start"],
-    "context": ["initial-canvas", "replacement"],
+    "context": ["note-page"],
     "disposition": ["skipped-duplicate", "skipped-stale", "written"],
     "file_kind": ["drawing", "note", "unknown"],
     "from": ["active", "background", "inactive", "unknown"],
     "input_kind": ["indirect", "mixed", "pencil", "pointer", "touch", "unknown"],
     "kind": ["drawing", "note", "unknown"],
-    "mode": ["append", "replace"],
     "origin": [
-        "application", "created", "existing", "migrated-legacy", "recovered-corrupt",
-        "starter-fallback", "tool-picker", "toolbar",
+        "application", "created", "drawing", "existing", "migrated-legacy", "pencil",
+        "recovered-corrupt", "starter-fallback", "tool-picker", "toolbar",
     ],
     "outcome": ["failed", "persistence-unavailable", "saved"],
     "phase": [
@@ -474,21 +449,15 @@ private let diagnosticCategoricalValues: [String: Set<String>] = [
     ],
     "policy": ["any-input", "pencil-only"],
     "reason": [
-        "already-detached", "autosave", "background", "bootstrap-failed", "dismantled",
-        "duplicate", "group-open", "history-empty", "history-idle", "interaction-active",
-        "manual", "note-import", "programmatic-application", "reentrant-publication",
-        "replaced", "rescheduled", "sketch", "stale", "unknown",
+        "autosave", "background", "bootstrap-failed", "duplicate", "history-empty",
+        "interaction-active", "manual", "note-import", "rescheduled", "stale",
     ],
-    "replacement": ["clear", "import", "internal"],
-    "stage": [
-        "initial-write", "preflight", "read", "read-or-validate", "selection", "write", "writer",
-    ],
+    "stage": ["initial-write", "read", "read-or-validate", "selection", "write", "writer"],
     "state": ["began", "cancelled", "changed", "ended", "failed", "possible", "unknown"],
-    "surface": ["sketch-preview"],
     "terminal_phase": ["cancelled", "ended"],
     "to": ["active", "background", "inactive", "unknown"],
-    "tool": ["eraser", "highlighter", "ink", "lasso", "marker", "pen", "unsupported"],
-    "trigger": ["autosave", "background", "manual", "note-import", "sketch"],
+    "tool": ["eraser", "ink", "lasso", "marker", "pen", "text", "unsupported"],
+    "trigger": ["autosave", "background", "manual", "note-import"],
 ]
 
 private func containsUUID(_ value: String) -> Bool {

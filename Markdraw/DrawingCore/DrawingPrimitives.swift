@@ -12,24 +12,6 @@ public struct DrawingPoint: Codable, Equatable, Sendable {
     }
 }
 
-public struct DrawingColor: Codable, Equatable, Sendable {
-    public let red: Double
-    public let green: Double
-    public let blue: Double
-    public let alpha: Double
-
-    public static let black = DrawingColor(red: 0, green: 0, blue: 0)
-    public static let yellow = DrawingColor(red: 1, green: 0.85, blue: 0)
-    public static let clear = DrawingColor(red: 0, green: 0, blue: 0, alpha: 0)
-
-    public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
-        self.red = coreUnitValue(red, fallback: 0)
-        self.green = coreUnitValue(green, fallback: 0)
-        self.blue = coreUnitValue(blue, fallback: 0)
-        self.alpha = coreUnitValue(alpha, fallback: 1)
-    }
-}
-
 func coreFiniteOr(_ value: Double, fallback: Double) -> Double {
     value.isFinite ? value : fallback
 }
