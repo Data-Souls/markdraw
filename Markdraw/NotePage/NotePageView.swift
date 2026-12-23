@@ -1,202 +1,143 @@
 import Foundation
-import PencilKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct NotePageView: View {
     @ObservedObject var session: NoteSession
+    @StateObject private var page: PageController
 
-    @State private var previewBlockIDs = Set<UUID>()
-    @State private var pendingDeletion: PendingBlockDeletion?
-    @State private var presentedSketch: PresentedSketch?
-    @State private var pendingImportedDocument: NoteDocument?
+    let folderName: String
+    let diagnostics: RuntimeDiagnostics
+    let onAddNote: (NoteDocument) -> Void
+
+    @State private var pendingNoteImport: PendingNoteImport?
     @State private var showsNoteImporter = false
     @State private var showsImportChoice = false
+    @State private var showsClearConfirmation = false
+    @State private var showsPencilDiagnostics = false
     @State private var shareURLs: [URL] = []
     @State private var showsShareSheet = false
 
+    init(
+        session: NoteSession,
+        folderName: String,
+        diagnostics: RuntimeDiagnostics,
+        onAddNote: @escaping (NoteDocument) -> Void
+    ) {
+        self.session = session
+        self.folderName = folderName
+        self.diagnostics = diagnostics
+        self.onAddNote = onAddNote
+        _page = StateObject(wrappedValue: PageController(session: session, diagnostics: diagnostics))
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 18) {
-                    noteHeader
-
-                    ForEach(session.document.blocks) { block in
-                        noteBlock(block)
+            pageWithDiagnostics
+                .background(Color(uiColor: .systemGroupedBackground))
+                .navigationTitle(folderName)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { noteToolbar }
+                .confirmationDialog(
+                    "Erase everything drawn on this page?",
+                    isPresented: $showsClearConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button("Erase drawing", role: .destructive) {
+                        page.clearInk()
                     }
-
-                    if session.document.blocks.isEmpty {
-                        ContentUnavailableView(
-                            "No blocks",
-                            systemImage: "doc.badge.plus",
-                            description: Text("Add Markdown or a sketch to continue this note.")
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The text stays. You can bring the drawing back with Undo.")
+                }
+                .confirmationDialog(
+                    "Import note",
+                    isPresented: $showsImportChoice,
+                    titleVisibility: .visible
+                ) {
+                    Button("Add as new note") {
+                        addPendingImport()
+                    }
+                    Button("Add to the end of this page") {
+                        applyPendingImport(replacing: false)
+                    }
+                    Button("Replace current note", role: .destructive) {
+                        applyPendingImport(replacing: true)
+                    }
+                    Button("Cancel", role: .cancel) {
+                        pendingNoteImport = nil
+                    }
+                } message: {
+                    Text("Add it to your library as a new note, put its page below this one, or replace this note.")
+                }
+                .fileImporter(
+                    isPresented: $showsNoteImporter,
+                    allowedContentTypes: [.markdrawNote, .markdrawDrawing]
+                ) { result in
+                    switch result {
+                    case let .success(url):
+                        importDocument(from: url)
+                    case let .failure(error):
+                        session.report("Import failed: \(error.localizedDescription)")
+                        diagnostics.sink.emit(
+                            DiagnosticEvent(
+                                .importFailed,
+                                publicFields: ["stage": "selection"],
+                                error: DiagnosticErrorSnapshot(error)
+                            )
                         )
-                        .padding(.vertical, 40)
                     }
-
-                    addBlockControls
                 }
-                .frame(maxWidth: 920)
-                .padding(20)
-                .frame(maxWidth: .infinity)
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Markdraw")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { noteToolbar }
-            .confirmationDialog(
-                "Delete this block?",
-                isPresented: deletionIsPresented,
-                titleVisibility: .visible
-            ) {
-                Button("Delete block", role: .destructive) {
-                    if let pendingDeletion {
-                        previewBlockIDs.remove(pendingDeletion.id)
-                        session.deleteBlock(id: pendingDeletion.id)
+                .sheet(isPresented: $showsShareSheet) {
+                    ShareSheet(activityItems: shareURLs)
+                }
+        }
+    }
+
+    /// The diagnostics are next to the page, or below it when there isn't enough space. This isn't an inspector, because the
+    /// split view around the page has no button to show the sidebar when there is one.
+    private var pageWithDiagnostics: some View {
+        GeometryReader { geometry in
+            let isWide = geometry.size.width >= 720
+            let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            let diagnosticsWidth: CGFloat = 300
+            let pageWidth = geometry.size.width - (isWide && showsPencilDiagnostics ? diagnosticsWidth : 0)
+            layout {
+                PageSurface(controller: page)
+                    .overlay(alignment: .bottom) {
+                        PageToolBar(controller: page, pageWidth: pageWidth)
                     }
-                    pendingDeletion = nil
-                }
-                Button("Cancel", role: .cancel) {
-                    pendingDeletion = nil
-                }
-            } message: {
-                Text("This removes the block from the autosaved note.")
-            }
-            .confirmationDialog(
-                "Import note",
-                isPresented: $showsImportChoice,
-                titleVisibility: .visible
-            ) {
-                Button("Replace current note", role: .destructive) {
-                    applyPendingImport(replacing: true)
-                }
-                Button("Append imported blocks") {
-                    applyPendingImport(replacing: false)
-                }
-                Button("Cancel", role: .cancel) {
-                    pendingImportedDocument = nil
-                }
-            } message: {
-                Text("Choose whether to replace this note or append the imported blocks.")
-            }
-            .fileImporter(
-                isPresented: $showsNoteImporter,
-                allowedContentTypes: [.markdrawNote, .markdrawDrawing]
-            ) { result in
-                switch result {
-                case let .success(url):
-                    importDocument(from: url)
-                case let .failure(error):
-                    session.report("Import failed: \(error.localizedDescription)")
-                }
-            }
-            .onOpenURL(perform: importDocument)
-            .sheet(isPresented: $showsShareSheet) {
-                ShareSheet(activityItems: shareURLs)
-            }
-            .fullScreenCover(item: $presentedSketch) { sketch in
-                SketchEditorHost(
-                    initialDrawingData: sketch.drawingData,
-                    onDrawingChange: { drawingData in
-                        updateSketch(sketch.id, drawingData: drawingData)
-                    },
-                    onSave: { drawingData in
-                        try session.updateSketch(id: sketch.id, drawingData: drawingData)
-                        Task {
-                            await session.saveNow(message: "Sketch saved")
-                        }
-                    },
-                    onDone: {
-                        presentedSketch = nil
+                    .onChange(of: showsPencilDiagnostics) {
+                        page.telemetry.isShown = showsPencilDiagnostics
                     }
-                )
+                if showsPencilDiagnostics {
+                    Divider()
+                    LivePencilDiagnostics(telemetry: page.telemetry, tools: page.tools)
+                        .frame(
+                            width: isWide ? diagnosticsWidth : nil,
+                            height: isWide ? nil : min(280, geometry.size.height * 0.42)
+                        )
+                }
             }
         }
-    }
-
-    private var noteHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("Untitled Note", text: titleBinding)
-                .font(.largeTitle.bold())
-                .textFieldStyle(.plain)
-                .accessibilityIdentifier("note.title")
-                .accessibilityLabel("Note title")
-
-            if let statusMessage = session.statusMessage {
-                Label(statusMessage, systemImage: "checkmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Status: \(statusMessage)")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
-    }
-
-    @ViewBuilder
-    private func noteBlock(_ block: NoteBlock) -> some View {
-        let index = session.document.blocks.firstIndex(where: { $0.id == block.id }) ?? 0
-
-        switch block {
-        case let .markdown(id, source):
-            MarkdownNoteBlockView(
-                id: id,
-                source: markdownBinding(id: id, fallback: source),
-                showsPreview: previewBinding(id: id),
-                controls: blockControls(for: block, at: index)
-            )
-        case let .sketch(id, drawingData):
-            SketchNoteBlockView(
-                id: id,
-                drawingData: drawingData,
-                onEdit: {
-                    presentedSketch = PresentedSketch(id: id, drawingData: drawingData)
-                },
-                controls: blockControls(for: block, at: index)
-            )
-        }
-    }
-
-    private func blockControls(for block: NoteBlock, at index: Int) -> BlockControls {
-        BlockControls(
-            canMoveUp: index > 0,
-            canMoveDown: index < session.document.blocks.count - 1,
-            moveUp: {
-                session.moveBlock(id: block.id, direction: .up)
-            },
-            moveDown: {
-                session.moveBlock(id: block.id, direction: .down)
-            },
-            delete: {
-                pendingDeletion = PendingBlockDeletion(id: block.id)
-            }
-        )
-    }
-
-    private var addBlockControls: some View {
-        HStack(spacing: 12) {
-            Button {
-                session.addMarkdown()
-            } label: {
-                Label("Add Markdown", systemImage: "text.badge.plus")
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("note.add.markdown")
-
-            Button {
-                session.addSketch()
-            } label: {
-                Label("Add Sketch", systemImage: "pencil.and.scribble")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("note.add.sketch")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
     }
 
     @ToolbarContentBuilder
     private var noteToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: 0) {
+                Text(folderName)
+                    .font(.headline)
+                if let statusMessage = session.statusMessage {
+                    Text(statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Status: \(statusMessage)")
+                }
+            }
+            .lineLimit(1)
+        }
+
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 Task {
@@ -220,6 +161,27 @@ struct NotePageView: View {
                     Label("Export Note", systemImage: "square.and.arrow.up")
                 }
                 .accessibilityIdentifier("note.export")
+
+                Button(action: exportInk) {
+                    Label("Export Drawing", systemImage: "scribble")
+                }
+                .disabled(!page.hasInk)
+                .accessibilityIdentifier("note.export.drawing")
+
+                Divider()
+
+                Toggle(isOn: $showsPencilDiagnostics) {
+                    Label("Pencil Diagnostics", systemImage: "waveform.path.ecg")
+                }
+                .accessibilityIdentifier("note.pencil-diagnostics")
+
+                Button(role: .destructive) {
+                    showsClearConfirmation = true
+                } label: {
+                    Label("Erase Drawing", systemImage: "trash")
+                }
+                .disabled(!page.hasInk)
+                .accessibilityIdentifier("note.clear")
             } label: {
                 Label("Note actions", systemImage: "ellipsis.circle")
             }
@@ -227,63 +189,24 @@ struct NotePageView: View {
         }
     }
 
-    private var titleBinding: Binding<String> {
-        Binding(
-            get: { session.document.title },
-            set: { title in
-                session.rename(title)
-            }
-        )
-    }
-
-    private func markdownBinding(id: UUID, fallback: String) -> Binding<String> {
-        Binding(
-            get: {
-                session.document.blocks.first(where: { $0.id == id })?.markdownSource
-                    ?? fallback
-            },
-            set: { source in
-                session.updateMarkdown(id: id, source: source)
-            }
-        )
-    }
-
-    private func previewBinding(id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { previewBlockIDs.contains(id) },
-            set: { showsPreview in
-                if showsPreview {
-                    previewBlockIDs.insert(id)
-                } else {
-                    previewBlockIDs.remove(id)
-                }
-            }
-        )
-    }
-
-    private var deletionIsPresented: Binding<Bool> {
-        Binding(
-            get: { pendingDeletion != nil },
-            set: { isPresented in
-                if !isPresented {
-                    pendingDeletion = nil
-                }
-            }
-        )
-    }
-
-    private func updateSketch(_ id: UUID, drawingData: Data) {
-        do {
-            try session.updateSketch(id: id, drawingData: drawingData)
-        } catch {
-            session.report("Sketch update failed: \(error.localizedDescription)")
-        }
-    }
-
     private func exportNote() {
         do {
-            let directory = try noteExportDirectory()
-            shareURLs = [try exportNoteArchive(session.archive, to: directory)]
+            let archive = session.archive
+            let exportURL = try performDiagnosticFileTransfer(
+                direction: .exportFile,
+                kind: "note",
+                startFields: noteTransferFields(archive),
+                failureFields: ["stage": "write"],
+                diagnostics: diagnostics.sink
+            ) {
+                let directory = try exportDirectory(named: "NoteExports")
+                let exportURL = try exportNoteArchive(archive, to: directory)
+                let byteCount = try Data(contentsOf: exportURL).count
+                var fields = noteTransferFields(archive)
+                fields["byte_count"] = String(byteCount)
+                return (exportURL, fields)
+            }
+            shareURLs = [exportURL]
             showsShareSheet = true
             session.report("Note export ready")
         } catch {
@@ -291,25 +214,31 @@ struct NotePageView: View {
         }
     }
 
-    private func importDocument(from url: URL) {
-        let hasScopedAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasScopedAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
+    private func exportInk() {
         do {
-            let data = try Data(contentsOf: url)
-            switch url.pathExtension.lowercased() {
-            case "markdraw":
-                try session.appendSketch(drawingData: data)
-                session.report("Drawing appended as a sketch block")
-            case "markdrawnote":
-                pendingImportedDocument = try decodeNoteArchive(data).document
-                showsImportChoice = true
-            default:
-                pendingImportedDocument = try decodeNoteArchive(data).document
+            let export = try exportDrawing(
+                page.drawing,
+                to: exportDirectory(named: "SketchExports"),
+                diagnostics: diagnostics.sink
+            )
+            shareURLs = [export.pencilKit, export.png]
+            showsShareSheet = true
+            session.report("Drawing export ready")
+        } catch {
+            session.report("Export failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func importDocument(from url: URL) {
+        do {
+            let fileImport = try NoteFileImport(readingFrom: url, diagnostics: diagnostics.sink)
+            switch fileImport.file {
+            case let .drawing(drawingData):
+                try session.appendDrawing(drawingData)
+                session.report("Drawing added to this page")
+                diagnostics.sink.emit(fileImport.completedEvent(action: "append-drawing"))
+            case let .note(document):
+                pendingNoteImport = PendingNoteImport(document: document, fileImport: fileImport)
                 showsImportChoice = true
             }
         } catch {
@@ -317,180 +246,74 @@ struct NotePageView: View {
         }
     }
 
-    private func applyPendingImport(replacing: Bool) {
-        guard let pendingImportedDocument else {
+    private func addPendingImport() {
+        guard let pendingNoteImport else {
             return
         }
 
-        if replacing {
-            previewBlockIDs.removeAll()
-            session.replace(with: pendingImportedDocument)
-            session.report("Imported note replaced the current note")
-        } else {
-            session.append(pendingImportedDocument)
-            session.report("Imported blocks appended")
-        }
-
-        self.pendingImportedDocument = nil
-        Task {
-            await session.saveNow(message: replacing ? "Imported note saved" : "Appended blocks saved")
-        }
+        onAddNote(pendingNoteImport.document)
+        diagnostics.sink.emit(pendingNoteImport.fileImport.completedEvent(action: "add-note"))
+        self.pendingNoteImport = nil
     }
-}
 
-private struct MarkdownNoteBlockView: View {
-    let id: UUID
-    @Binding var source: String
-    @Binding var showsPreview: Bool
-    let controls: BlockControls
+    private func applyPendingImport(replacing: Bool) {
+        guard let pendingNoteImport else {
+            return
+        }
+        self.pendingNoteImport = nil
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            blockHeader
-
-            if showsPreview {
-                Group {
-                    if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContentUnavailableView(
-                            "Nothing to preview",
-                            systemImage: "text.page",
-                            description: Text("Switch to Edit and enter Markdown source.")
-                        )
-                    } else {
-                        MarkdownPreview(source: source)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
-                .accessibilityIdentifier("note.markdown.\(id.uuidString).preview")
+        do {
+            if replacing {
+                try session.replace(with: pendingNoteImport.document)
             } else {
-                TextEditor(text: $source)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(minHeight: 220)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                    }
-                    .accessibilityIdentifier("note.markdown.\(id.uuidString).editor")
-                    .accessibilityLabel("Markdown source")
+                try session.append(pendingNoteImport.document)
             }
+        } catch {
+            session.report("Import failed: \(error.localizedDescription)")
+            return
         }
-        .noteBlockCard()
-    }
-
-    private var blockHeader: some View {
-        HStack(spacing: 12) {
-            Label("Markdown", systemImage: "text.page")
-                .font(.headline)
-
-            Spacer()
-
-            Picker("Markdown mode", selection: $showsPreview) {
-                Text("Edit").tag(false)
-                Text("Preview").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
-            .accessibilityIdentifier("note.markdown.\(id.uuidString).mode")
-
-            BlockControlMenu(controls: controls)
-        }
-    }
-}
-
-private struct SketchNoteBlockView: View {
-    let id: UUID
-    let drawingData: Data
-    let onEdit: () -> Void
-    let controls: BlockControls
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Sketch", systemImage: "pencil.and.scribble")
-                    .font(.headline)
-                Spacer()
-                BlockControlMenu(controls: controls)
-            }
-
-            Button(action: onEdit) {
-                SketchBlockPreview(drawingData: drawingData)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("note.sketch.\(id.uuidString).preview")
-
-            Button(action: onEdit) {
-                Label("Edit Drawing", systemImage: "arrow.up.left.and.arrow.down.right")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("note.sketch.\(id.uuidString).edit")
-        }
-        .noteBlockCard()
-    }
-}
-
-private struct BlockControls {
-    let canMoveUp: Bool
-    let canMoveDown: Bool
-    let moveUp: () -> Void
-    let moveDown: () -> Void
-    let delete: () -> Void
-}
-
-private struct BlockControlMenu: View {
-    let controls: BlockControls
-
-    var body: some View {
-        Menu {
-            Button(action: controls.moveUp) {
-                Label("Move Up", systemImage: "arrow.up")
-            }
-            .disabled(!controls.canMoveUp)
-
-            Button(action: controls.moveDown) {
-                Label("Move Down", systemImage: "arrow.down")
-            }
-            .disabled(!controls.canMoveDown)
-
-            Divider()
-
-            Button(role: .destructive, action: controls.delete) {
-                Label("Delete Block", systemImage: "trash")
-            }
-        } label: {
-            Label("Block actions", systemImage: "ellipsis.circle")
-        }
-        .accessibilityLabel("Block actions")
-    }
-}
-
-private struct PendingBlockDeletion: Identifiable {
-    let id: UUID
-}
-
-private struct PresentedSketch: Identifiable {
-    let id: UUID
-    let drawingData: Data
-}
-
-private extension View {
-    func noteBlockCard() -> some View {
-        padding(16)
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 16)
+        diagnostics.sink.emit(
+            pendingNoteImport.fileImport.completedEvent(
+                action: replacing ? "replace-note" : "append-page"
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
-            }
+        )
+        Task {
+            await session.saveNow(
+                message: replacing ? "Imported note saved" : "Imported page added",
+                trigger: .noteImport
+            )
+        }
     }
 }
 
-private func noteExportDirectory(fileManager: FileManager = .default) throws -> URL {
+private struct PageSurface: UIViewRepresentable {
+    let controller: PageController
+
+    func makeUIView(context: Context) -> PageCanvasView {
+        controller.canvas
+    }
+
+    func updateUIView(_ canvas: PageCanvasView, context: Context) {}
+}
+
+/// Only this part of the page is drawn again for every sample that comes from the Pencil.
+private struct LivePencilDiagnostics: View {
+    @ObservedObject var telemetry: PencilTelemetry
+    @ObservedObject var tools: PageToolbox
+
+    var body: some View {
+        PencilDiagnosticsPanel(diagnostics: telemetry.state)
+            // The tool picker floats above the last rows, which are the ones about the Pencil's gestures.
+            .contentMargins(.bottom, tools.isToolPickerVisible ? 140 : 0, for: .scrollContent)
+    }
+}
+
+private struct PendingNoteImport {
+    let document: NoteDocument
+    let fileImport: NoteFileImport
+}
+
+private func exportDirectory(named name: String, fileManager: FileManager = .default) throws -> URL {
     let cachesDirectory = try fileManager.url(
         for: .cachesDirectory,
         in: .userDomainMask,
@@ -499,5 +322,11 @@ private func noteExportDirectory(fileManager: FileManager = .default) throws -> 
     )
     return cachesDirectory
         .appendingPathComponent("Markdraw", isDirectory: true)
-        .appendingPathComponent("NoteExports", isDirectory: true)
+        .appendingPathComponent(name, isDirectory: true)
+}
+
+private func noteTransferFields(_ archive: NoteArchive) -> [String: String] {
+    var fields = notePageFields(archive.document.page)
+    fields["kind"] = "note"
+    return fields
 }

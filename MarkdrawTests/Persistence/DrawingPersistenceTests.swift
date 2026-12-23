@@ -40,4 +40,69 @@ final class DrawingPersistenceTests: XCTestCase {
     XCTAssertLessThanOrEqual(raster.width, 2_048)
     XCTAssertLessThanOrEqual(raster.height, 2_048)
   }
+
+  func testDrawingExportReportsRedactedMetricsAndDuration() throws {
+    let capture = DiagnosticCapture()
+    defer { capture.attach(to: self) }
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer {
+      attachPersistenceManifest(for: directory, to: self)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    var dates = [
+      Date(timeIntervalSince1970: 10),
+      Date(timeIntervalSince1970: 10.25),
+    ]
+
+    let export = try exportDrawing(
+      makeTestDrawing(),
+      to: directory,
+      diagnostics: capture.sink,
+      now: { dates.removeFirst() }
+    )
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: export.pencilKit.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: export.png.path))
+    XCTAssertEqual(capture.events.map(\.code), [.exportStarted, .exportCompleted])
+    XCTAssertEqual(capture.events.last?.publicFields["duration_ms"], "250")
+    XCTAssertNotNil(capture.events.last?.publicFields["bounds_width"])
+    XCTAssertNotNil(capture.events.last?.publicFields["bounds_height"])
+    XCTAssertNotNil(capture.events.last?.publicFields["render_scale"])
+    XCTAssertNil(capture.events.last?.publicFields["path"])
+    XCTAssertNil(capture.events.last?.publicFields["filename"])
+    let descriptor = diagnosticDescriptor(for: try XCTUnwrap(capture.events.last))
+    XCTAssertTrue(descriptor.publicSummary.contains("drawing_byte_count="))
+    XCTAssertTrue(descriptor.publicSummary.contains("png_byte_count="))
+    XCTAssertFalse(descriptor.privateSummary.contains("drawing_byte_count="))
+    XCTAssertFalse(descriptor.privateSummary.contains("png_byte_count="))
+  }
+
+  func testDrawingExportFailureReportsErrorWithoutLocation() throws {
+    let capture = DiagnosticCapture()
+    defer { capture.attach(to: self) }
+    let parent = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    defer {
+      attachPersistenceManifest(for: parent, to: self)
+      try? FileManager.default.removeItem(at: parent)
+    }
+    let destination = parent.appendingPathComponent("not-a-directory")
+    try Data([0]).write(to: destination)
+
+    XCTAssertThrowsError(
+      try exportDrawing(
+        makeTestDrawing(),
+        to: destination,
+        diagnostics: capture.sink,
+        now: { Date(timeIntervalSince1970: 10) }
+      )
+    )
+
+    XCTAssertEqual(capture.events.map(\.code), [.exportStarted, .exportFailed])
+    XCTAssertNotNil(capture.events.last?.error)
+    XCTAssertNil(capture.events.last?.publicFields["path"])
+    XCTAssertFalse(diagnosticTrace(capture.events).contains(destination.path))
+  }
 }
