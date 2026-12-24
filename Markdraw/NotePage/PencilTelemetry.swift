@@ -29,6 +29,14 @@ final class PencilTelemetry: NSObject, ObservableObject {
         }
     }
 
+    /// Whether something else covers the page, where a gesture must neither change the tools nor open the tool picker. The
+    /// page still asks for all of them then, so that the tool picker doesn't get them either.
+    var isPageCovered = false {
+        didSet {
+            updateGestures()
+        }
+    }
+
     private let diagnostics: RuntimeDiagnostics
     private let preferredTapAction: () -> UIPencilPreferredAction
     private lazy var tapReceiver = PencilTapReceiver { [weak self] in self?.pencilWasTapped($0) }
@@ -69,7 +77,7 @@ final class PencilTelemetry: NSObject, ObservableObject {
 
     /// Turns on one of the interactions at most, so that every gesture arrives once.
     private func updateGestures() {
-        guard isToolPickerVisible, !isShown else {
+        guard isToolPickerVisible, !isShown, !isPageCovered else {
             taps.isEnabled = false
             gestures.isEnabled = true
             return
@@ -203,6 +211,9 @@ final class PencilTelemetry: NSObject, ObservableObject {
     }
 
     private func pencilWasTapped(_ tap: UIPencilInteraction.Tap) {
+        guard !isPageCovered else {
+            return
+        }
         let action = preferredTapAction()
         let pose = PencilPose(tap.hoverPose)
         diagnostics.sink.emit(
@@ -219,6 +230,9 @@ final class PencilTelemetry: NSObject, ObservableObject {
     }
 
     private func pencilWasSqueezed(_ squeeze: UIPencilInteraction.Squeeze) {
+        guard !isPageCovered else {
+            return
+        }
         let action = UIPencilInteraction.preferredSqueezeAction
         let pose = PencilPose(squeeze.hoverPose)
         var fields = pose.fields(timestamp: squeeze.timestamp, action: action)

@@ -100,6 +100,20 @@ Useful gates:
 | A deleted note or folder can be recovered from Recently Deleted in Files | Always | ☐ | ☐ | ☐ | |
 | The sidebar opens and closes in portrait, in landscape, and in a narrow window without losing the open note | Always | ☐ | ☐ | ☐ | |
 
+## History
+
+| Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
+| --- | --- | :---: | :---: | :---: | --- |
+| After typing and drawing for a few minutes, the history has a version for each of these minutes, and dragging the timeline shows the text and the ink of each in the right place | Basic Pencil input | ☐ | ☐ | ☐ | |
+| Blue bars mark new text and ink, and red bars mark where text or ink is gone; ink that only moved along with its text has no mark | Basic Pencil input | ☐ | ☐ | ☐ | |
+| Opening the history closes the on-screen keyboard and the tool picker, and Done brings the tool picker back if it was open | Basic Pencil input | ☐ | ☐ | ☐ | |
+| In the history, the Pencil scrolls the page, picks versions from the list, and drags the timeline, but draws nothing | Basic Pencil input | ☐ | ☐ | ☐ | |
+| A snapshot with a name keeps the title, the text, and the ink of that moment, and is still there after a relaunch | Always | ☐ | ☐ | ☐ | |
+| After erasing the drawing or deleting most of the text, the history has the version from right before that | Always | ☐ | ☐ | ☐ | |
+| Restore brings back the title, the text, and editable ink at the same place of the page; undo takes back what happened to the page, and the history has the version from before restoring | Basic Pencil input | ☐ | ☐ | ☐ | |
+| Open as New Note adds a note with the title, the text, and the ink of the version, and leaves the open one unchanged | Always | ☐ | ☐ | ☐ | |
+| A note that is renamed or moved in Files still has its history; a copy of a note doesn’t have that of the original | Always | ☐ | ☐ | ☐ | |
+
 ## Drawing behavior
 
 | Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
@@ -138,7 +152,7 @@ Retain every exported artifact with the test evidence. Use a note with several p
 
 Use the diagnostics panel, a screen recording, and a Console stream filtered to subsystem `com.gustavoalmeida.markdraw` together. Match the public diagnostic run ID in the log to the test run record. For changing values, capture the neutral state and both extremes. Enable `--log-pencil-samples` only for a focused sample-level reproduction, keep coordinates private in exported logs, and return the flag to disabled after capture.
 
-While the system tool picker is open, PencilKit has its own answers to double taps and squeezes. iPadOS 26 tells both PencilKit and the app about a double tap, while iPadOS 27 leaves PencilKit out as soon as the app asks for a gesture. The page therefore gives PencilKit 50 milliseconds to change the tool after a double tap and otherwise does that itself. It doesn’t ask for squeezes then, or for double taps that are set to show colors, ink attributes, or the tool palette, so that PencilKit gets those. Only while the diagnostics panel is open, the app asks for all of them to count and log them, and PencilKit may not answer them during that time. The panel also shows what is set for both gestures.
+While the system tool picker is open, PencilKit has its own answers to double taps and squeezes. iPadOS 26 tells both PencilKit and the app about a double tap, while iPadOS 27 leaves PencilKit out as soon as the app asks for a gesture. The page therefore gives PencilKit 50 milliseconds to change the tool after a double tap and otherwise does that itself. It doesn’t ask for squeezes then, or for double taps that are set to show colors, ink attributes, or the tool palette, so that PencilKit gets those. Only while the diagnostics panel is open, the app asks for all of them to count and log them, and PencilKit may not answer them during that time. The panel also shows what is set for both gestures. The history has no tools, so the page ignores both gestures while it is open.
 
 | Test | Capability gate | Pass | Fail | N/A | Evidence and notes |
 | --- | --- | :---: | :---: | :---: | --- |
@@ -153,9 +167,11 @@ While the system tool picker is open, PencilKit has its own answers to double ta
 | Each double tap that is set to switch tools produces exactly one diagnostic event and switches the tool exactly once, both with the tool picker open and with it closed | Double tap | ☐ | ☐ | ☐ | |
 | A double tap that is set to show the color palette opens the tool picker, or its colors if it is open and the diagnostics panel is closed | Double tap | ☐ | ☐ | ☐ | |
 | Double tap does not trigger from ordinary drawing motion | Double tap | ☐ | ☐ | ☐ | |
+| While the history is open, a double tap neither opens the tool picker nor changes the tool; it works again after Done | Double tap | ☐ | ☐ | ☐ | |
 | With the tool picker closed, each squeeze produces exactly one diagnostic event and the expected tool action | Squeeze | ☐ | ☐ | ☐ | |
 | With the tool picker open and the diagnostics panel closed, a squeeze that is set to show the tool palette opens it at the Pencil’s tip | Squeeze | ☐ | ☐ | ☐ | |
 | Squeeze cancellation does not leave a menu, tool, or event counter in an inconsistent state | Squeeze | ☐ | ☐ | ☐ | |
+| While the history is open, a squeeze neither opens the tool picker nor changes the tool; it works again after Done | Squeeze | ☐ | ☐ | ☐ | |
 | Supported squeeze or interaction feedback produces one clear haptic without duplication | Pencil haptics | ☐ | ☐ | ☐ | |
 
 ## Palm rejection and input policy
@@ -182,6 +198,7 @@ Run these tests with **Draw with any input** both disabled and enabled. Rest the
 | Text entered with Scribble is formatted like typed text and survives autosave and relaunch | Scribble | ☐ | ☐ | ☐ | |
 | VoiceOver announces every folder and note in the sidebar by name and offers their actions | Always | ☐ | ☐ | ☐ | |
 | VoiceOver announces the note title, the text, the drawing and its number of strokes, Save, Import, both exports, tools, input policy, undo, redo, and erase with meaningful labels | Always | ☐ | ☐ | ☐ | |
+| VoiceOver announces the versions in the history with their time, name, and changes, goes through them with the timeline, and offers their actions | Always | ☐ | ☐ | ☐ | |
 | VoiceOver focus reaches every control without trapping the user on the page | Always | ☐ | ☐ | ☐ | |
 | Extra Extra Large accessibility text does not hide or overlap required controls in portrait or landscape, and zooming enlarges the page itself | Always | ☐ | ☐ | ☐ | |
 | Increased Contrast and Differentiate Without Color leave selected tools, checkboxes, status, and diagnostics understandable | Always | ☐ | ☐ | ☐ | |
@@ -199,6 +216,7 @@ Use a representative long note of several hundred lines with ink next to many of
 | Pan and zoom remain responsive with dense saved ink loaded | Always | ☐ | ☐ | ☐ | |
 | Undo and redo remain responsive after at least 500 strokes | Always | ☐ | ☐ | ☐ | |
 | Typing and adding lines at the start of that note remain responsive while all of its ink moves along | Always | ☐ | ☐ | ☐ | |
+| Dragging the timeline through the history of that note keeps up with the finger | Always | ☐ | ☐ | ☐ | |
 | A 60-minute session of mixed typing and drawing completes without crash, data loss, runaway heat, or increasing input delay | Always | ☐ | ☐ | ☐ | |
 | Backgrounding for 10 minutes during that session restores the same title, text, and editable ink | Always | ☐ | ☐ | ☐ | |
 | Note export and both drawing export formats still succeed at the end of the prolonged session | Always | ☐ | ☐ | ☐ | |

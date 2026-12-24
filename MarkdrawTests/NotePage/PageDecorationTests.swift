@@ -33,6 +33,8 @@ final class PageDecorationTests: XCTestCase {
             case .codeBackground, .quoteBar, .rule:
                 XCTAssertGreaterThanOrEqual(decoration.frame.minX, PageMetrics.textLeft)
                 XCTAssertLessThanOrEqual(decoration.frame.maxX, PageMetrics.textLeft + PageMetrics.textWidth)
+            case .addition, .removal:
+                XCTFail("Only the history has these")
             }
         }
     }

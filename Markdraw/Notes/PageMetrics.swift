@@ -4,6 +4,8 @@
 /// out the same way. Zooming is there instead.
 enum PageMetrics {
     static let width = 820.0
+    static let titleTop = 48.0
+    static let titleHeight = 48.0
     /// The top edge of the first line of text. The title is above it.
     static let textTop = 112.0
     /// The left edge of the text.

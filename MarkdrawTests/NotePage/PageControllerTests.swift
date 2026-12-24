@@ -408,6 +408,42 @@ final class PageControllerTests: XCTestCase {
         }
     }
 
+    /// Whatever covers the page would otherwise be below the tool picker, and shortcuts would change what nobody can see.
+    func testACoveredPageHasNeitherTheKeyboardNorTheToolPicker() async throws {
+        let page = makeController(makePageSession(NotePage(markdown: "One")))
+        let window = try makeWindow(for: page)
+        defer { window.isHidden = true }
+        let isToolPickerVisible = page.tools.$isToolPickerVisible
+
+        for view in [text(of: page), page.canvas.sheet.title, page.canvas] as [UIView] {
+            XCTAssertTrue(view.becomeFirstResponder())
+            page.willBeCovered()
+            XCTAssertFalse(view.isFirstResponder)
+            XCTAssertTrue(page.telemetry.isPageCovered, "The Pencil's gestures would open the tool picker as well")
+            page.wasUncovered()
+            XCTAssertTrue(page.canvas.isFirstResponder)
+            XCTAssertFalse(page.telemetry.isPageCovered)
+        }
+
+        draw(makeStroke(in: CGRect(x: 300, y: 114, width: 80, height: 20), seed: 1), on: page)
+        page.willBeCovered()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(page.tools.isToolPickerVisible, "It would be open by now if the page could be seen")
+        XCTAssertFalse(page.canvas.isFirstResponder)
+
+        page.wasUncovered()
+        page.tools.setToolPickerVisible(true)
+        page.willBeCovered()
+        for await isVisible in isToolPickerVisible.values where !isVisible {
+            break
+        }
+        page.wasUncovered()
+        for await isVisible in isToolPickerVisible.values where isVisible {
+            break
+        }
+        XCTAssertTrue(page.canvas.isFirstResponder)
+    }
+
     // MARK: - Notes
 
     func testOpeningANoteChangesNothing() throws {

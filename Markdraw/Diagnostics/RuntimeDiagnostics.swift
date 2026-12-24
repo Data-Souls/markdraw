@@ -429,8 +429,9 @@ private let diagnosticNumberKeys: Set<String> = [
 private let diagnosticCategoricalValues: [String: Set<String>] = [
     "action": [
         "add-folder", "add-note", "adopt-note", "append-drawing", "append-page", "delete",
-        "list", "move", "open", "rename", "replace", "replace-note", "update-page",
-        "validated", "validated-fallback-type",
+        "delete-version", "keep-version", "list", "list-versions", "move", "open", "open-version",
+        "remove-versions", "rename", "rename-version", "replace", "replace-note", "restore-version",
+        "take-snapshot", "update-page", "validated", "validated-fallback-type",
     ],
     "context": ["note-page"],
     "disposition": ["skipped-duplicate", "skipped-stale", "written"],

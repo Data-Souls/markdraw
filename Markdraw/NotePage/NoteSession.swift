@@ -32,11 +32,12 @@ struct NoteSessionDependencies: Sendable {
 
     static func live(
         diagnostics: DiagnosticsSink = .disabled,
+        now: @escaping @Sendable () -> Date = Date.init,
         bootstrap: @escaping @Sendable (DiagnosticsSink) throws -> NoteSessionBootstrap
     ) -> NoteSessionDependencies {
         NoteSessionDependencies(
             diagnostics: diagnostics,
-            now: Date.init,
+            now: now,
             sleep: { duration in
                 try await Task.sleep(for: duration)
             },
