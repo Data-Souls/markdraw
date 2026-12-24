@@ -28,6 +28,7 @@ The note page provides:
 - GitHub-Flavored Markdown that looks formatted and stays editable
 - Drawing over, next to, and below the text
 - One undo history for text and ink
+- A history of earlier versions and snapshots, which goes back to any of them
 - Pan, and zoom of up to 400 %
 - Save, Import, Export Note, Export Drawing, and Erase Drawing
 - Command-S to save immediately, Command-Z to undo, and Shift-Command-Z to redo
@@ -61,6 +62,17 @@ Every stroke belongs to a line of text: the one it is drawn on, or the one of th
 
 Export Drawing shares both `Markdraw.markdraw`, which retains editable PencilKit strokes, and `Markdraw.png`, which is a transparent raster rendering. PNG is export-only and cannot be imported as editable drawing data.
 
+### History
+
+**History** shows the title, the text, and the ink the way they were at another time. Drag the timeline below the page, go from version to version with its arrows or the arrow keys, or choose a version from the list. Blue bars in the margin mark what is new compared with the version before, and red bars mark where something is gone.
+
+- Markdraw keeps versions by itself: how the note was at the end of every minute in which it was changed, and how it was before a change that removes most of the text or the ink.
+- **Take Snapshot**, in the note’s menu and in the history, keeps the note the way it is now, with a name or without one. **Keep as Snapshot** does that with an earlier version.
+- **Restore** brings an earlier version back. The note as it was until then becomes a version as well, so nothing is lost, and Undo takes back what happened to the page.
+- **Open as New Note** makes another note out of a version and leaves the open one alone.
+
+The older versions get, the fewer of them stay: one for every minute of the last hour, for every ten minutes of the last day, for every hour of the last week, for every day of the last 30 days, and for every week before that. The ones from before a big change, an import, or a restore stay for 30 days. The versions of one note can take up 30 MB before they get further apart than that. Snapshots don’t count towards it and stay until you delete them.
+
 ## Persistence, recovery, and file workflows
 
 Every note is a file, a versioned binary property-list archive, and every folder is a real folder. There is no separate index:
@@ -76,11 +88,23 @@ Documents/Notes/
 
 The Files app shows the same folders under **On My iPad > Markdraw > Notes**. Changes made there appear when Markdraw becomes active again or the sidebar is refreshed. Markdraw does not coordinate file access with other apps, so avoid renaming or moving the open note in Files while editing it.
 
-Every change to the title, the text, or the ink schedules an atomic autosave after a 500 ms debounce. Saves are serialized and revision-checked so an older snapshot cannot overwrite a newer one, and they never overlap with a rename, a move, or a delete. The note is saved immediately from the Save action, Command-S, accepted note imports, before another note opens, and whenever the scene leaves the active state. If a note cannot be saved, it stays open with its changes and Markdraw reports the reason.
+Every change to the title, the text, or the ink schedules an atomic autosave after a 500 ms debounce. Saves are serialized and revision-checked so an older revision cannot overwrite a newer one, and they never overlap with a rename, a move, or a delete. The note is saved immediately from the Save action, Command-S, accepted note imports, before another note opens, and whenever the scene leaves the active state. If a note cannot be saved, it stays open with its changes and Markdraw reports the reason.
 
 Deleting asks for confirmation and then moves the file or folder to the system trash. **Recently Deleted** in the Files app can put it back where it was.
 
-Earlier versions kept a single note at `Application Support/Markdraw/Current.markdrawnote`. The first launch with a library moves that note into it. If it is unreadable, Markdraw keeps it as a timestamped `Current.recovered-…markdrawnote` backup in the same place, creates a fresh starter note, and reports the recovery filename in the interface. If there is no such note but a valid legacy `Current.markdraw` drawing exists, Markdraw places that drawing on the starter note’s page and leaves the legacy file untouched.
+Every version in the history is a complete note archive. They are not among the notes in the Files app, but in a place of their own, with a folder for every note:
+
+```text
+Application Support/Markdraw/Versions/
+  Places.plist
+  <note ID>/
+    Versions.plist
+    <version ID>.markdrawnote
+```
+
+Versions stay with their note when it is renamed or moved, in Markdraw or in Files. A copy of a note starts with a history of its own. The versions of a deleted note stay for 30 days, for as long as Recently Deleted can bring the note back. An exported note does not contain its history. If a version cannot be kept, changes to the note are still saved, but restoring a version or replacing the note with an imported one reports an error and leaves the note as it is.
+
+Earlier versions of Markdraw kept a single note at `Application Support/Markdraw/Current.markdrawnote`. The first launch with a library moves that note into it. If it is unreadable, Markdraw keeps it as a timestamped `Current.recovered-…markdrawnote` backup in the same place, creates a fresh starter note, and reports the recovery filename in the interface. If there is no such note but a valid legacy `Current.markdraw` drawing exists, Markdraw places that drawing on the starter note’s page and leaves the legacy file untouched.
 
 Note archives are validated before use. The schema version must be a known one, and the native PencilKit data must be valid. A failed note or drawing import reports an error without applying the imported content.
 
@@ -184,13 +208,13 @@ If the destination is missing, install the iOS 26.5 runtime and add the named si
 xcrun simctl list devices available
 ```
 
-The test suite covers note reducers, archive validation and persistence, library folder and file operations, switching, renaming, moving, and deleting notes, autosave revision ordering, migration and recovery, Markdown formatting and layout, ink that follows its text, the shared undo history, structured diagnostics, PencilKit integration, drawing persistence, and the primary library and note-page UI flows. UI tests use a new, temporary library for every launch. The bundle identifier is `com.gustavoalmeida.markdraw`.
+The test suite covers note reducers, archive validation and persistence, library folder and file operations, switching, renaming, moving, and deleting notes, autosave revision ordering, migration and recovery, Markdown formatting and layout, ink that follows its text, the shared undo history, structured diagnostics, PencilKit integration, drawing persistence, keeping, comparing, thinning out, and restoring versions, and the primary library, note-page, and history UI flows. UI tests use a new, temporary library for every launch. The bundle identifier is `com.gustavoalmeida.markdraw`.
 
 ## Logging and test diagnostics
 
 Markdraw writes privacy-safe Apple Unified Logging events under subsystem `com.gustavoalmeida.markdraw`. The fixed categories are `lifecycle`, `note`, `persistence`, `file-transfer`, `canvas`, and `pencil`. Debug transitions, normal operations, important lifecycle or persistence outcomes, caught failures, and invariant failures use progressively stronger unified-log levels. Markdraw does not write a custom log file, send telemetry, or provide an in-app log export.
 
-Every launch has a public diagnostic run ID so one interaction can be followed across categories. The app generates an ID by default. UI tests pass a stable ID based on the test name, and a manual launch can pass `--diagnostic-run-id VALUE`. Error type, domain, and code are public diagnostic fields; localized error text remains private. Note titles, Markdown source, drawing bytes, file and folder names, absolute URLs, and raw note identifiers are never public log fields.
+Every launch has a public diagnostic run ID so one interaction can be followed across categories. The app generates an ID by default. UI tests pass a stable ID based on the test name, and a manual launch can pass `--diagnostic-run-id VALUE`. Error type, domain, and code are public diagnostic fields; localized error text remains private. Note titles, Markdown source, drawing bytes, names of files, folders, and snapshots, absolute URLs, and raw note identifiers are never public log fields.
 
 With the pinned Simulator booted, stream current events or inspect recent history with:
 
@@ -238,6 +262,8 @@ Markdraw keeps serializable note state functional and isolates framework-owned r
 - `PageCanvasView` is a `PKCanvasView` with a sheet below its ink. The sheet holds the title, a `PageTextView` based on TextKit 2, and the decorations. The canvas scrolls and zooms all of them together, and has the text view draw only the text around the window, which keeps long notes fast.
 - `PageController` runs the page. After every change it formats and lays out the text, lets `PageInk` move the strokes along with their lines, records one step in `PageHistory`, and hands the page to the `NoteSession`.
 - `PageToolbox` decides which tool is selected, whether a touch draws, types, or scrolls, and when the system’s tool picker is open. `PageToolBar` shows it.
+- `NoteVersionStore` keeps versions of the notes on disk. Before `NoteWorkspace` saves a change, `reasonToKeep` decides whether the note in the file should stay as a version, and `thinnedVersions` which of the older ones are still needed.
+- `VersionBrowser` goes through the versions of the open note and reads the selected one. `PageChanges` compares it with the version before, `PagePreview` shows it on a `PageCanvasView` that can’t be edited, and `VersionHistoryView` puts the page, the timeline, and the list together.
 - `PencilTelemetry` converts Pencil, touch, and pointer input into `StylusSample` values. Pure normalization and brush-dynamics functions remain independent of direct `UITouch` access.
 - `PencilDiagnosticsPanel` exposes the latest input source, pressure, orientation data, hover state, and how often double-tap and squeeze were used and what is set for them, when the operating system provides them.
 
@@ -258,7 +284,7 @@ Repeat the device build whenever the provisioning profile expires. TestFlight an
 
 ## Simulator and physical acceptance
 
-The Simulator is the fast feedback environment for note editing, Markdown formatting, ink that follows its text, archive workflows, layout, accessibility labels, and generic PencilKit strokes. **Draw with any input** is on there from the start, so a mouse or trackpad draws as soon as a drawing tool is selected. Use it to exercise drawing state, pan and zoom, tools, undo and redo, erase confirmation, and synthetic pointer input before physical-device acceptance.
+The Simulator is the fast feedback environment for note editing, Markdown formatting, ink that follows its text, archive workflows, the history, layout, accessibility labels, and generic PencilKit strokes. **Draw with any input** is on there from the start, so a mouse or trackpad draws as soon as a drawing tool is selected. Use it to exercise drawing state, pan and zoom, tools, undo and redo, erase confirmation, and synthetic pointer input before physical-device acceptance.
 
 The Simulator does not emulate Apple Pencil hardware or prove that iPadOS delivers real Pencil telemetry and gestures. Complete the [Apple Pencil physical acceptance matrix](docs/apple-pencil-test-matrix.md) on a compatible M-series iPad for:
 

@@ -30,6 +30,7 @@ final class NoteWorkspaceTests: XCTestCase {
                     )
                 }
             ),
+            versions: NoteVersionStore(rootURL: directory.appendingPathComponent("Versions", isDirectory: true)),
             legacyNoteURL: directory.appendingPathComponent("Current.markdrawnote"),
             defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         )
@@ -61,6 +62,7 @@ final class NoteWorkspaceTests: XCTestCase {
             "\(applicationSupport)/Markdraw/Current.markdrawnote"
         )
         XCTAssertEqual(NoteWorkspaceStorage.live.library.rootURL.path, "\(documents)/Notes")
+        XCTAssertEqual(NoteWorkspaceStorage.live.versions.rootURL.path, "\(applicationSupport)/Markdraw/Versions")
     }
 
     func testANewInstallOpensAStarterNote() throws {

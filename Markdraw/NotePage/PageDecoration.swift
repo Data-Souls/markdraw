@@ -9,6 +9,14 @@ struct PageDecoration: Equatable, Sendable {
         case bullet
         /// The offset is the one of the character between the brackets.
         case checkbox(isChecked: Bool, offset: Int)
+        /// Next to something that wasn't on the page in the version before. Only the history has these.
+        case addition
+        /// Where something was in the version before.
+        case removal
+
+        var isChange: Bool {
+            self == .addition || self == .removal
+        }
     }
 
     let kind: Kind
@@ -53,7 +61,7 @@ func pageDecorations(
     return backgrounds + bars + markers
 }
 
-private struct ParagraphFrame {
+struct ParagraphFrame {
     let top: Double
     let bottom: Double
     /// The middle of the paragraph's first line, where its marker belongs.
@@ -99,7 +107,7 @@ private func lineDecoration(for line: MarkdownLine, frame: ParagraphFrame) -> Pa
 }
 
 /// The part of the page that each line of the source takes up, which can be several lines on the page.
-private func paragraphFrames(of outline: MarkdownOutline, in layout: PageLayout) -> [ParagraphFrame] {
+func paragraphFrames(of outline: MarkdownOutline, in layout: PageLayout) -> [ParagraphFrame] {
     var next = layout.lines.startIndex
     return outline.lines.enumerated().map { index, line in
         let end = index + 1 < outline.lines.count ? outline.lines[index + 1].range.lowerBound : Int.max
@@ -256,6 +264,12 @@ private final class DecorationLayer: CALayer {
             if isChecked {
                 showCheckMark()
             }
+        case .addition:
+            backgroundColor = color(tint)
+            cornerRadius = 2
+        case .removal:
+            backgroundColor = color(.systemRed)
+            cornerRadius = 2
         }
     }
 

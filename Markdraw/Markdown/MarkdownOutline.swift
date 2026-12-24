@@ -594,6 +594,12 @@ private struct MarkdownOutlineBuilder {
     }
 }
 
+/// The lines of a text without their line breaks. There are as many as in its outline.
+func sourceLines(of source: String) -> [String] {
+    let bytes = Array(source.utf8)
+    return lineRanges(in: bytes).map { String(decoding: bytes[$0], as: UTF8.self) }
+}
+
 private func lineRanges(in bytes: [UInt8]) -> [Range<Int>] {
     var ranges: [Range<Int>] = []
     var start = 0

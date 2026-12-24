@@ -107,6 +107,21 @@ final class PageController: NSObject, ObservableObject {
         finishChange(.other, from: previous)
     }
 
+    /// Lets go of the keyboard and of the Pencil's gestures before something covers the page. They would otherwise go on
+    /// changing a page that nobody can see, and the tool picker would float above whatever covers it.
+    func willBeCovered() {
+        // What was drawn a moment ago would open the tool picker any time now.
+        tools.editingDidGoOn()
+        canvas.endEditing(true)
+        telemetry.isPageCovered = true
+    }
+
+    /// Takes the keyboard back, which also brings back the tool picker if it was open.
+    func wasUncovered() {
+        telemetry.isPageCovered = false
+        takeKeyboard()
+    }
+
     private var sheet: PageSheetView {
         canvas.sheet
     }

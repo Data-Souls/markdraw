@@ -89,6 +89,19 @@ struct PageInk {
         return true
     }
 
+    /// The strokes that another version of the ink doesn't have. One that only went up or down with its line isn't among them.
+    func strokes(missingIn other: PageInk) -> [PKStroke] {
+        var known = Dictionary(grouping: other.drawing.strokes, by: StrokeID.init)
+        return drawing.strokes.filter { stroke in
+            let id = StrokeID(stroke)
+            guard let index = known[id]?.firstIndex(where: { looksTheSame($0, stroke) }) else {
+                return true
+            }
+            known[id]?.remove(at: index)
+            return false
+        }
+    }
+
     /// Finds new places for strokes that only had the end of the text to hold on to, now that there are lines next to them.
     mutating func reanchorStrokes(at offset: Int, in layout: PageLayout) {
         var placed: [AnchoredStroke] = []
@@ -132,4 +145,23 @@ private func isSamePlace(_ first: CGAffineTransform, _ second: CGAffineTransform
         && abs(first.d - second.d) < 0.001
         && abs(first.tx - second.tx) < 0.01
         && abs(first.ty - second.ty) < 0.01
+}
+
+/// Whether a stroke still has all of its parts, the same ink and the same place from left to right.
+private func looksTheSame(_ first: PKStroke, _ second: PKStroke) -> Bool {
+    let (firstBounds, secondBounds) = (first.renderBounds, second.renderBounds)
+    return abs(firstBounds.minX - secondBounds.minX) < 0.5
+        && abs(firstBounds.width - secondBounds.width) < 0.5
+        && abs(firstBounds.height - secondBounds.height) < 0.5
+        && first.ink.inkType == second.ink.inkType
+        && isSameColor(first.ink.color, second.ink.color)
+}
+
+private func isSameColor(_ first: UIColor, _ second: UIColor) -> Bool {
+    func components(of color: UIColor) -> [CGFloat] {
+        var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return [red, green, blue, alpha]
+    }
+    return zip(components(of: first), components(of: second)).allSatisfy { abs($0 - $1) < 0.01 }
 }

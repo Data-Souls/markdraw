@@ -196,7 +196,7 @@ final class PageCanvasView: PKCanvasView {
         minimumZoomScale = zoom
         if wasFitting || zoomScale < zoom {
             // Zooming would keep the middle of the window where it is, and the title could end up above its top edge.
-            let top = (contentOffset.y + adjustedContentInset.top) / zoomScale
+            let top = visibleTop
             setZoomScale(zoom, animated: false)
             updateSheet()
             scroll(toTop: top)
@@ -210,8 +210,13 @@ final class PageCanvasView: PKCanvasView {
         contentOffset.y = min(max(contentOffset.y + distance, highest), lowest)
     }
 
+    /// The height on the page that is at the top of the window.
+    var visibleTop: CGFloat {
+        (contentOffset.y + adjustedContentInset.top) / zoomScale
+    }
+
     /// Scrolls so that a height on the page is at the top of the window, as far as the page allows that.
-    private func scroll(toTop y: CGFloat) {
+    func scroll(toTop y: CGFloat) {
         scroll(by: y * zoomScale - adjustedContentInset.top - contentOffset.y)
     }
 
@@ -250,7 +255,7 @@ final class PageCanvasView: PKCanvasView {
         get {
             var elements: [Any] = [sheet.title, sheet.text]
             if strokeCount > 0 {
-                inkElement.accessibilityIdentifier = "note.page.ink"
+                inkElement.accessibilityIdentifier = "\(accessibilityIdentifier ?? "").ink"
                 inkElement.accessibilityLabel = "Drawing"
                 inkElement.accessibilityValue = strokeCount == 1 ? "1 stroke" : "\(strokeCount) strokes"
                 inkElement.accessibilityTraits = .image
@@ -353,7 +358,12 @@ final class PageTitleField: UITextField {
 
     override init(frame: CGRect) {
         super.init(
-            frame: CGRect(x: PageMetrics.textLeft, y: 48, width: PageMetrics.width - 2 * PageMetrics.textLeft, height: 48)
+            frame: CGRect(
+                x: PageMetrics.textLeft,
+                y: PageMetrics.titleTop,
+                width: PageMetrics.width - 2 * PageMetrics.textLeft,
+                height: PageMetrics.titleHeight
+            )
         )
         placeholder = "Untitled Note"
         font = .systemFont(ofSize: 34, weight: .bold)

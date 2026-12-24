@@ -63,6 +63,35 @@ final class PencilTelemetryTests: XCTestCase {
         XCTAssertEqual(gestures, ["tap"])
     }
 
+    /// The history has no tools, and the tool picker would open above it.
+    func testACoveredPageTakesTheGesturesAndIgnoresThem() throws {
+        let telemetry = makeTelemetry()
+        var actions: [UIPencilPreferredAction] = []
+        telemetry.onDoubleTap = { actions.append($0) }
+        for action in [UIPencilPreferredAction.switchEraser, .showColorPalette] {
+            tapAction = action
+            telemetry.isToolPickerVisible = true
+            telemetry.isPageCovered = true
+            XCTAssertEqual(gestures, ["tap", "squeeze"], "The tool picker gets what the app doesn't ask for")
+
+            let state = telemetry.state
+            try doubleTap()
+            try squeeze()
+            XCTAssertEqual(actions, [])
+            XCTAssertEqual(telemetry.state.doubleTapCount, state.doubleTapCount)
+            XCTAssertEqual(telemetry.state.squeezeCount, state.squeezeCount)
+
+            telemetry.isToolPickerVisible = false
+            telemetry.isPageCovered = false
+            try doubleTap()
+            try squeeze()
+            XCTAssertEqual(actions, [action])
+            XCTAssertEqual(telemetry.state.doubleTapCount, state.doubleTapCount + 1)
+            XCTAssertEqual(telemetry.state.squeezeCount, state.squeezeCount + 1)
+            actions = []
+        }
+    }
+
     /// The gestures that the app asks for, which it never does twice.
     private var gestures: [String] {
         let interactions = view.interactions.compactMap { $0 as? UIPencilInteraction }.filter(\.isEnabled)
@@ -74,6 +103,25 @@ final class PencilTelemetryTests: XCTestCase {
         return ["tap", "squeeze"].filter { gesture in
             interactions.contains { $0.delegate?.responds(to: methods[gesture]) == true }
         }
+    }
+
+    private func doubleTap() throws {
+        let interaction = try enabledInteraction()
+        interaction.delegate?.pencilInteraction?(interaction, didReceiveTap: try makeGesture())
+    }
+
+    private func squeeze() throws {
+        let interaction = try enabledInteraction()
+        interaction.delegate?.pencilInteraction?(interaction, didReceiveSqueeze: try makeGesture())
+    }
+
+    private func enabledInteraction() throws -> UIPencilInteraction {
+        try XCTUnwrap(view.interactions.compactMap { $0 as? UIPencilInteraction }.first(where: \.isEnabled))
+    }
+
+    /// Only UIKit may use the initializers of gestures, but one without any details is enough here.
+    private func makeGesture<Gesture: NSObject>() throws -> Gesture {
+        try XCTUnwrap(class_createInstance(Gesture.self, 0) as? Gesture)
     }
 
     private func makeTelemetry() -> PencilTelemetry {

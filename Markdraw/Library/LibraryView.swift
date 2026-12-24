@@ -14,13 +14,9 @@ struct LibraryView: View {
             if let note = workspace.openNote {
                 NotePageView(
                     session: note.session,
+                    workspace: workspace,
                     folderName: note.path.parent.displayName,
-                    diagnostics: diagnostics,
-                    onAddNote: { document in
-                        Task {
-                            await workspace.addNote(document)
-                        }
-                    }
+                    diagnostics: diagnostics
                 )
                 .id(note.id)
             } else {

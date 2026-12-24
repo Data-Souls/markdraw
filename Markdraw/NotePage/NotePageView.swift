@@ -6,10 +6,15 @@ struct NotePageView: View {
     @ObservedObject var session: NoteSession
     @StateObject private var page: PageController
 
+    let workspace: NoteWorkspace
     let folderName: String
     let diagnostics: RuntimeDiagnostics
-    let onAddNote: (NoteDocument) -> Void
 
+    @State private var showsHistory = false
+    @State private var showsSnapshotName = false
+    @State private var snapshotName = ""
+    /// A version that becomes a note of its own once the history is closed.
+    @State private var pendingNewNote: NoteDocument?
     @State private var pendingNoteImport: PendingNoteImport?
     @State private var showsNoteImporter = false
     @State private var showsImportChoice = false
@@ -18,16 +23,11 @@ struct NotePageView: View {
     @State private var shareURLs: [URL] = []
     @State private var showsShareSheet = false
 
-    init(
-        session: NoteSession,
-        folderName: String,
-        diagnostics: RuntimeDiagnostics,
-        onAddNote: @escaping (NoteDocument) -> Void
-    ) {
+    init(session: NoteSession, workspace: NoteWorkspace, folderName: String, diagnostics: RuntimeDiagnostics) {
         self.session = session
+        self.workspace = workspace
         self.folderName = folderName
         self.diagnostics = diagnostics
-        self.onAddNote = onAddNote
         _page = StateObject(wrappedValue: PageController(session: session, diagnostics: diagnostics))
     }
 
@@ -59,10 +59,10 @@ struct NotePageView: View {
                         addPendingImport()
                     }
                     Button("Add to the end of this page") {
-                        applyPendingImport(replacing: false)
+                        appendPendingImport()
                     }
                     Button("Replace current note", role: .destructive) {
-                        applyPendingImport(replacing: true)
+                        replaceWithPendingImport()
                     }
                     Button("Cancel", role: .cancel) {
                         pendingNoteImport = nil
@@ -90,6 +90,22 @@ struct NotePageView: View {
                 }
                 .sheet(isPresented: $showsShareSheet) {
                     ShareSheet(activityItems: shareURLs)
+                }
+                .alert("Take Snapshot", isPresented: $showsSnapshotName) {
+                    TextField("Name (optional)", text: $snapshotName)
+                        .accessibilityIdentifier("note.snapshot.name")
+                    Button("Take Snapshot", action: takeSnapshot)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("It keeps this note the way it is now. You find it in the history.")
+                }
+                .fullScreenCover(isPresented: $showsHistory, onDismiss: historyWasClosed) {
+                    VersionHistoryView(
+                        workspace: workspace,
+                        visibleTop: page.canvas.visibleTop,
+                        onRestore: versionWasRestored,
+                        onAddNote: { pendingNewNote = $0 }
+                    )
                 }
         }
     }
@@ -149,7 +165,25 @@ struct NotePageView: View {
             .keyboardShortcut("s", modifiers: .command)
             .accessibilityIdentifier("note.save")
 
+            Button {
+                page.willBeCovered()
+                showsHistory = true
+            } label: {
+                Label("History", systemImage: "clock.arrow.circlepath")
+            }
+            .accessibilityIdentifier("note.history")
+
             Menu {
+                Button {
+                    snapshotName = ""
+                    showsSnapshotName = true
+                } label: {
+                    Label("Take Snapshot", systemImage: "camera")
+                }
+                .accessibilityIdentifier("note.snapshot")
+
+                Divider()
+
                 Button {
                     showsNoteImporter = true
                 } label: {
@@ -186,6 +220,39 @@ struct NotePageView: View {
                 Label("Note actions", systemImage: "ellipsis.circle")
             }
             .accessibilityIdentifier("note.actions")
+        }
+    }
+
+    private func takeSnapshot() {
+        let name = snapshotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do throws(LibraryProblem) {
+                try await workspace.takeSnapshot(named: name)
+                session.report("Snapshot taken")
+            } catch {
+                workspace.problem = error
+            }
+        }
+    }
+
+    private func versionWasRestored(visibleTop: CGFloat) {
+        page.canvas.scroll(toTop: visibleTop)
+        Task {
+            await session.saveNow(message: "Version restored")
+        }
+    }
+
+    private func historyWasClosed() {
+        page.wasUncovered()
+        if let pendingNewNote {
+            addNote(pendingNewNote)
+        }
+        pendingNewNote = nil
+    }
+
+    private func addNote(_ document: NoteDocument) {
+        Task {
+            await workspace.addNote(document)
         }
     }
 
@@ -251,37 +318,43 @@ struct NotePageView: View {
             return
         }
 
-        onAddNote(pendingNoteImport.document)
+        addNote(pendingNoteImport.document)
         diagnostics.sink.emit(pendingNoteImport.fileImport.completedEvent(action: "add-note"))
         self.pendingNoteImport = nil
     }
 
-    private func applyPendingImport(replacing: Bool) {
+    private func appendPendingImport() {
         guard let pendingNoteImport else {
             return
         }
         self.pendingNoteImport = nil
 
         do {
-            if replacing {
-                try session.replace(with: pendingNoteImport.document)
-            } else {
-                try session.append(pendingNoteImport.document)
-            }
+            try session.append(pendingNoteImport.document)
         } catch {
             session.report("Import failed: \(error.localizedDescription)")
             return
         }
-        diagnostics.sink.emit(
-            pendingNoteImport.fileImport.completedEvent(
-                action: replacing ? "replace-note" : "append-page"
-            )
-        )
+        finish(pendingNoteImport, action: "append-page", message: "Imported page added")
+    }
+
+    private func replaceWithPendingImport() {
+        guard let pendingNoteImport else {
+            return
+        }
+        self.pendingNoteImport = nil
+
         Task {
-            await session.saveNow(
-                message: replacing ? "Imported note saved" : "Imported page added",
-                trigger: .noteImport
-            )
+            if await workspace.replaceOpenNote(with: pendingNoteImport.document) {
+                finish(pendingNoteImport, action: "replace-note", message: "Imported note saved")
+            }
+        }
+    }
+
+    private func finish(_ noteImport: PendingNoteImport, action: String, message: String) {
+        diagnostics.sink.emit(noteImport.fileImport.completedEvent(action: action))
+        Task {
+            await session.saveNow(message: message, trigger: .noteImport)
         }
     }
 }

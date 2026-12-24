@@ -103,7 +103,7 @@ struct PageToolBar: View {
     }
 }
 
-private struct PageToolButton: View {
+struct PageToolButton: View {
     let title: String
     let systemImage: String
     let width: CGFloat
@@ -136,7 +136,8 @@ private struct PageToolButton: View {
     }
 }
 
-private struct FloatingBackground: ViewModifier {
+/// What is behind controls that float above a page.
+struct FloatingBackground: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content.glassEffect(.regular, in: .rect(cornerRadius: 20))

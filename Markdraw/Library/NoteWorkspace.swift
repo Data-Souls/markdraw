@@ -3,6 +3,7 @@ import Foundation
 
 struct NoteWorkspaceStorage {
     let library: NoteLibrary
+    let versions: NoteVersionStore
     let legacyNoteURL: URL
     /// Remembers which note was open.
     let defaults: UserDefaults
@@ -10,6 +11,7 @@ struct NoteWorkspaceStorage {
     static var live: NoteWorkspaceStorage {
         NoteWorkspaceStorage(
             library: NoteLibrary(rootURL: noteLibraryURL),
+            versions: NoteVersionStore(rootURL: noteVersionsURL),
             legacyNoteURL: legacyNoteStorageURL,
             defaults: .standard
         )
@@ -27,6 +29,7 @@ struct NoteWorkspaceStorage {
                 // The trash only takes items from Documents.
                 moveToTrash: { try FileManager.default.removeItem(at: $0) }
             ),
+            versions: NoteVersionStore(rootURL: directory.appendingPathComponent("Versions", isDirectory: true)),
             legacyNoteURL: directory.appendingPathComponent("Current.markdrawnote"),
             defaults: UserDefaults(suiteName: suiteName) ?? .standard
         )
@@ -40,11 +43,13 @@ struct OpenNote: Identifiable {
     fileprivate(set) var path: LibraryPath
 
     fileprivate let writer: NoteArchiveWriter
+    /// The note as it is in the file.
+    fileprivate var savedDocument: NoteDocument
     /// The title that the file name was last made from.
     fileprivate var fileTitle: String
 }
 
-struct LibraryProblem: Equatable {
+struct LibraryProblem: Error, Equatable {
     let title: String
     let message: String
 }
@@ -61,14 +66,22 @@ final class NoteWorkspace: ObservableObject {
     @Published var problem: LibraryProblem?
 
     private let library: NoteLibrary
+    private let versionStore: NoteVersionStore
     private let defaults: UserDefaults
     private let diagnostics: DiagnosticsSink
+    private let now: @Sendable () -> Date
     private var lastWork: Task<Void, Never>?
 
-    init(storage: NoteWorkspaceStorage, diagnostics: DiagnosticsSink = .disabled) {
+    init(
+        storage: NoteWorkspaceStorage,
+        diagnostics: DiagnosticsSink = .disabled,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         library = storage.library
+        versionStore = storage.versions
         defaults = storage.defaults
         self.diagnostics = diagnostics
+        self.now = now
 
         var adoptedNote: (path: LibraryPath, origin: NoteLoadOrigin)?
         do {
@@ -94,13 +107,16 @@ final class NoteWorkspace: ObservableObject {
             ?? defaults.string(forKey: lastOpenNoteKey).map(LibraryPath.init(string:))
         for note in notesToReopen(in: contents, lastOpenPath: lastOpenPath) {
             do {
-                let archive = try library.loadNote(at: note.path)
+                let archive = try loadNote(at: note.path, from: library, versionStore: versionStore)
                 let origin = note.path == adoptedNote?.path ? adoptedNote?.origin : nil
                 present(NoteLoadResult(archive: archive, origin: origin ?? .existing), at: note.path)
                 break
             } catch {
                 reportFailure(error, during: .open)
             }
+        }
+        Task {
+            await removeVersionsOfDeletedNotes()
         }
     }
 
@@ -176,6 +192,7 @@ final class NoteWorkspace: ObservableObject {
             let path = (try? await saveOpenNote(before: item)) ?? item
             try await onDisk { try $0.delete(path) }
             reportChange(.delete)
+            try? await onDisk { [versionStore, now] _ in try versionStore.follow(path, to: nil, now: now()) }
             if let openNote, path.contains(openNote.path) {
                 closeNote()
             }
@@ -231,6 +248,68 @@ final class NoteWorkspace: ObservableObject {
         }
     }
 
+    /// Puts an imported note in place of the open one, which stays as a version. Returns whether that worked.
+    func replaceOpenNote(with document: NoteDocument) async -> Bool {
+        await perform(.replaceNote) { [self] in
+            try await replaceOpenNote(with: document, keepingItAs: .beforeImport)
+        }
+    }
+
+    // MARK: - Versions of the open note
+
+    /// What is kept of the open note, oldest first. The note as it is now isn't a part of that.
+    func versions() async throws(LibraryProblem) -> [NoteVersion] {
+        try await attempt(.listVersions) { [self] in
+            // A change that isn't saved yet may be about to make the note as it was before it a version.
+            try await saveOpenNote()
+            guard let noteID = openNote?.session.document.id else {
+                return []
+            }
+            return try await onDisk { [versionStore] _ in try versionStore.versions(ofNote: noteID) }
+        }
+    }
+
+    func document(of version: NoteVersion) async throws(LibraryProblem) -> NoteDocument {
+        try await attempt(.openVersion) { [self] in
+            try await loadDocument(of: version)
+        }
+    }
+
+    /// Keeps the open note the way it is now, until someone deletes that version.
+    func takeSnapshot(named name: String) async throws(LibraryProblem) {
+        try await attempt(.takeSnapshot) { [self] in
+            try await saveOpenNote()
+            try await keepOpenNote(as: .snapshot, named: name)
+            reportChange(.takeSnapshot)
+        }
+    }
+
+    /// Puts an earlier version in place of the open note, which stays as a version as well.
+    func restore(_ version: NoteVersion) async throws(LibraryProblem) {
+        try await attempt(.restoreVersion) { [self] in
+            let document = try await loadDocument(of: version)
+            try await replaceOpenNote(with: document, keepingItAs: .beforeRestore)
+            reportChange(.restoreVersion)
+        }
+    }
+
+    /// Gives a version a name. It stays from then on, like a snapshot.
+    func rename(_ version: NoteVersion, to name: String) async throws(LibraryProblem) {
+        try await attempt(.renameVersion) { [self] in
+            let noteID = try requireOpenNote().session.document.id
+            try await onDisk { [versionStore] _ in try versionStore.rename(version.id, ofNote: noteID, to: name) }
+            reportChange(.renameVersion)
+        }
+    }
+
+    func delete(_ version: NoteVersion) async throws(LibraryProblem) {
+        try await attempt(.deleteVersion) { [self] in
+            let noteID = try requireOpenNote().session.document.id
+            try await onDisk { [versionStore] _ in try versionStore.delete(version.id, ofNote: noteID) }
+            reportChange(.deleteVersion)
+        }
+    }
+
     private func openSelection() async {
         await perform(.open) { [self] in
             // When several notes are picked in a row, as with the arrow keys, only the last one has to open.
@@ -252,7 +331,9 @@ final class NoteWorkspace: ObservableObject {
 
     /// Replaces the note on screen with the one at `path`.
     private func show(_ path: LibraryPath) async throws {
-        let archive = try await onDisk { try $0.loadNote(at: path) }
+        let archive = try await onDisk { [versionStore] library in
+            try loadNote(at: path, from: library, versionStore: versionStore)
+        }
         try await saveOpenNote()
         present(NoteLoadResult(archive: archive, origin: .existing), at: path)
     }
@@ -266,7 +347,7 @@ final class NoteWorkspace: ObservableObject {
             return try await self.save(archive, revision: revision, for: id)
         }
         let session = NoteSession(
-            dependencies: .live(diagnostics: diagnostics) { _ in
+            dependencies: .live(diagnostics: diagnostics, now: now) { _ in
                 NoteSessionBootstrap(result: result, save: save)
             }
         )
@@ -279,6 +360,7 @@ final class NoteWorkspace: ObservableObject {
                 savedRevision: session.revision,
                 diagnostics: diagnostics
             ),
+            savedDocument: result.archive.document,
             fileTitle: result.archive.document.title
         )
         selection = path
@@ -294,16 +376,18 @@ final class NoteWorkspace: ObservableObject {
         defaults.removeObject(forKey: lastOpenNoteKey)
     }
 
-    /// Writes a version of the open note, then renames its file if the title is different.
+    /// Writes a revision of the open note, then renames its file if the title is different.
     private func write(
         _ archive: NoteArchive,
         revision: UInt64,
         for note: OpenNote
     ) async throws -> NoteArchiveSaveDisposition {
+        await keepVersion(of: note, before: archive.document)
         let disposition = try await note.writer.save(archive, revision: revision)
         if case .skippedStale = disposition {
             return disposition
         }
+        openNote?.savedDocument = archive.document
 
         let title = archive.document.title
         if title != note.fileTitle {
@@ -315,7 +399,7 @@ final class NoteWorkspace: ObservableObject {
         return disposition
     }
 
-    /// Writes everything the open note holds, including what was typed while an earlier version was being written.
+    /// Writes everything the open note holds, including what was typed while an earlier revision was being written.
     private func saveOpenNote() async throws {
         while let note = openNote {
             let revision = note.session.revision
@@ -324,6 +408,55 @@ final class NoteWorkspace: ObservableObject {
                 return
             }
         }
+    }
+
+    /// Keeps the note that is in the file as a version if the change that is about to be saved makes that necessary. This
+    /// must never get in the way of saving the change, so a failure is only logged.
+    private func keepVersion(of note: OpenNote, before document: NoteDocument) async {
+        do {
+            let version = try await onDisk { [versionStore, now, savedDocument = note.savedDocument, path = note.path] _ in
+                try reasonToKeep(savedDocument, before: document).flatMap {
+                    try versionStore.keep(savedDocument, as: $0, at: path, now: now())
+                }
+            }
+            if version != nil {
+                reportChange(.keepVersion)
+            }
+        } catch {
+            reportFailure(error, during: .keepVersion)
+        }
+    }
+
+    /// Keeps the note as a version the way it was last saved.
+    private func keepOpenNote(as kind: NoteVersion.Kind, named name: String = "") async throws {
+        let note = try requireOpenNote()
+        try await onDisk { [versionStore, now, savedDocument = note.savedDocument, path = note.path] _ in
+            _ = try versionStore.keep(savedDocument, as: kind, named: name, at: path, now: now())
+        }
+    }
+
+    /// Puts another title and page in place of those of the open note. If the note can't be kept the way it was, it stays.
+    private func replaceOpenNote(with document: NoteDocument, keepingItAs kind: NoteVersion.Kind) async throws {
+        try await saveOpenNote()
+        let session = try requireOpenNote().session
+        guard !session.document.hasSameContent(as: document) else {
+            return
+        }
+        try await keepOpenNote(as: kind)
+        try session.replace(with: document)
+        try await saveOpenNote()
+    }
+
+    private func loadDocument(of version: NoteVersion) async throws -> NoteDocument {
+        let noteID = try requireOpenNote().session.document.id
+        return try await onDisk { [versionStore] _ in try versionStore.document(of: version.id, ofNote: noteID) }
+    }
+
+    private func requireOpenNote() throws -> OpenNote {
+        guard let openNote else {
+            throw CancellationError()
+        }
+        return openNote
     }
 
     /// Saves the open note if it is `item` or inside it. Returns where the item is afterwards, because saving a new
@@ -336,8 +469,10 @@ final class NoteWorkspace: ObservableObject {
         return item == path ? openNote?.path ?? item : item
     }
 
-    /// Keeps the open note and the expanded folders pointing at the right place after a rename or a move.
+    /// Keeps the open note, its versions and the expanded folders pointing at the right place after a rename or a move.
     private func follow(_ source: LibraryPath, to destination: LibraryPath) async {
+        // The store also finds a note that it has lost sight of, only later.
+        try? await onDisk { [versionStore, now] _ in try versionStore.follow(source, to: destination, now: now()) }
         expandedFolders = Set(expandedFolders.map { $0.relocated(from: source, to: destination) })
         guard let note = openNote, source.contains(note.path) else {
             return
@@ -398,17 +533,31 @@ final class NoteWorkspace: ObservableObject {
         }
     }
 
+    /// Runs work in order and tells the person if it fails. Returns whether it worked.
     @discardableResult
     private func perform(
         _ action: LibraryAction,
         _ work: @escaping @MainActor () async throws -> Void
     ) async -> Bool {
         do {
-            try await inOrder(work)
+            try await attempt(action, work)
             return true
         } catch {
-            report(error, during: action)
+            problem = error
             return false
+        }
+    }
+
+    /// Runs work in order. The caller has to tell the person if it fails.
+    private func attempt<Value: Sendable>(
+        _ action: LibraryAction,
+        _ work: @escaping @MainActor () async throws -> Value
+    ) async throws(LibraryProblem) -> Value {
+        do {
+            return try await inOrder(work)
+        } catch {
+            reportFailure(error, during: action)
+            throw LibraryProblem(title: action.failureTitle, message: error.localizedDescription)
         }
     }
 
@@ -435,6 +584,22 @@ final class NoteWorkspace: ObservableObject {
         _ work: @Sendable (NoteLibrary) throws -> Value
     ) async throws -> Value {
         try work(library)
+    }
+
+    /// Deleted notes can come back for some time, and so can their versions. After that they are in nobody's way anymore.
+    private func removeVersionsOfDeletedNotes() async {
+        do {
+            let count = try await inOrder { [self] in
+                try await onDisk { [versionStore, now] library in
+                    try versionStore.removeVersionsOfDeletedNotes(from: library, now: now())
+                }
+            }
+            if count > 0 {
+                reportChange(.removeVersions)
+            }
+        } catch {
+            reportFailure(error, during: .removeVersions)
+        }
     }
 
     // MARK: - Reporting
@@ -480,6 +645,32 @@ func notesToReopen(in contents: LibraryFolder, lastOpenPath: LibraryPath?) -> [L
     return notes.filter { $0.path == lastOpenPath } + notes.filter { $0.path != lastOpenPath }
 }
 
+/// Reads a note that is about to be opened. If it is a copy of another note, it becomes one of its own, because both would
+/// have the same versions otherwise.
+private func loadNote(
+    at path: LibraryPath,
+    from library: NoteLibrary,
+    versionStore: NoteVersionStore
+) throws -> NoteArchive {
+    let archive = try library.loadNote(at: path)
+    let document = archive.document
+    guard (try? versionStore.isCopy(document.id, at: path, in: library)) == true else {
+        return archive
+    }
+    let ownArchive = NoteArchive(
+        document: NoteDocument(
+            id: UUID(),
+            title: document.title,
+            createdAt: document.createdAt,
+            updatedAt: document.updatedAt,
+            page: document.page
+        )
+    )
+    // If this fails, the identity still gets into the file with the first change.
+    try? saveNoteArchive(ownArchive, to: library.url(for: path))
+    return ownArchive
+}
+
 private let lastOpenNoteKey = "library.last-open-note"
 
 private enum LibraryAction: String {
@@ -487,10 +678,19 @@ private enum LibraryAction: String {
     case addNote = "add-note"
     case adoptNote = "adopt-note"
     case delete
+    case deleteVersion = "delete-version"
+    case keepVersion = "keep-version"
     case list
+    case listVersions = "list-versions"
     case move
     case open
+    case openVersion = "open-version"
+    case removeVersions = "remove-versions"
     case rename
+    case renameVersion = "rename-version"
+    case replaceNote = "replace-note"
+    case restoreVersion = "restore-version"
+    case takeSnapshot = "take-snapshot"
 
     var failureTitle: String {
         switch self {
@@ -502,14 +702,32 @@ private enum LibraryAction: String {
             "Your earlier note couldn’t be moved into the library"
         case .delete:
             "The item couldn’t be deleted"
+        case .deleteVersion:
+            "The version couldn’t be deleted"
+        case .keepVersion:
+            "The earlier version couldn’t be kept"
         case .list:
             "Your notes couldn’t be listed"
+        case .listVersions:
+            "The history couldn’t be read"
         case .move:
             "The item couldn’t be moved"
         case .open:
             "The note couldn’t be opened"
+        case .openVersion:
+            "The version couldn’t be opened"
+        case .removeVersions:
+            "The versions of deleted notes couldn’t be removed"
         case .rename:
             "The item couldn’t be renamed"
+        case .renameVersion:
+            "The version couldn’t be renamed"
+        case .replaceNote:
+            "The note couldn’t be replaced"
+        case .restoreVersion:
+            "The version couldn’t be restored"
+        case .takeSnapshot:
+            "The snapshot couldn’t be taken"
         }
     }
 }
